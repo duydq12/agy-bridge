@@ -1,6 +1,5 @@
 {
   "name": "agy-bridge",
-  "version": "0.1.0",
   "description": "Delegate coding tasks from Claude Code to Antigravity (agy, Gemini 4): agy works in a bubblewrap box and returns a patch, a receipt and a report. Quota guard, no-delete rules, MCP tools. Rust, std only.",
   "keywords": [
     "antigravity",

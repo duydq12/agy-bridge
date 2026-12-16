@@ -44,6 +44,11 @@ The plugin starts `scripts/run-mcp.sh`, which builds the binary once on first st
 only) and then runs `agy-bridge mcp`. It adds the MCP server `agy` and the skill `agy-work`. Reconnect with `/mcp` if the
 first start timed out while building. To try it without installing: `claude --plugin-dir /ABSOLUTE/PATH/agy-bridge`.
 
+Update with `/plugin update agy-bridge@agy-bridge`, then `/mcp` to reconnect (or restart the session). `plugin.json` has no `version` on purpose: Claude Code
+then tracks the git commit, so every push is an update (with a fixed `version` it reports "already at the latest version" and never updates).
+To see what is installed: `/plugin` shows the commit as the version, and `gitCommitSha` in `~/.claude/plugins/installed_plugins.json` is the full hash;
+compare it with `git ls-remote https://github.com/duydq12/agy-bridge main`.
+
 ### As a plain binary
 
 ```sh
