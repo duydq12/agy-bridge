@@ -124,9 +124,13 @@ pub fn pid_alive(pid: i64) -> bool {
     pid > 0 && Path::new(&format!("/proc/{}", pid)).exists()
 }
 
-/// True when /proc/<pid>/cmdline mentions `needle` (guards against pid reuse).
-pub fn pid_cmdline_contains(pid: i64, needle: &str) -> bool {
-    fs::read(format!("/proc/{}/cmdline", pid)).map(|b| String::from_utf8_lossy(&b).contains(needle)).unwrap_or(false)
+/// True when /proc/<pid>/cmdline is readable, non-empty and does NOT mention `needle`: the pid now belongs
+/// to another program. An empty cmdline (a process still inside execve, or a zombie) proves nothing.
+pub fn pid_cmdline_mismatch(pid: i64, needle: &str) -> bool {
+    match fs::read(format!("/proc/{}/cmdline", pid)) {
+        Ok(b) if !b.is_empty() => !String::from_utf8_lossy(&b).contains(needle),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +154,18 @@ mod tests {
     fn resolve_nonexistent_tail() {
         let r = resolve(Path::new("/tmp/definitely_not_here_xyz/a/b"));
         assert!(r.ends_with("definitely_not_here_xyz/a/b"));
+    }
+
+    #[test]
+    fn cmdline_mismatch_semantics() {
+        let me = std::process::id() as i64;
+        assert!(pid_alive(me));
+        assert!(pid_cmdline_mismatch(me, "definitely-not-in-my-cmdline-zz9"));
+        let exe = std::env::args().next().unwrap();
+        assert!(!pid_cmdline_mismatch(me, exe.rsplit('/').next().unwrap()));
+        // a pid that does not exist proves nothing here (liveness is checked separately)
+        assert!(!pid_cmdline_mismatch(999_999_999, "x"));
+        assert!(!pid_alive(999_999_999));
     }
 
     #[test]

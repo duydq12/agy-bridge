@@ -93,10 +93,16 @@ impl Store {
         util::write_atomic(&p, meta.pretty().as_bytes()).map_err(|e| format!("cannot write meta.json: {}", e))
     }
 
+    /// Read-modify-write under an exclusive file lock: the worker, the launcher, `cancel` and the
+    /// reconciler all update meta.json, and a lost update would resurrect a stale status.
     pub fn update_meta(&self, id: &str, f: impl FnOnce(&mut Value)) -> Result<Value, String> {
+        let dir = self.run_dir(id)?;
+        let lock = fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("meta.lock")).map_err(|e| format!("cannot open meta.lock: {}", e))?;
+        lock.lock().map_err(|e| format!("cannot lock meta.json: {}", e))?;
         let mut m = self.read_meta(id)?;
         f(&mut m);
         self.write_meta(id, &m)?;
+        drop(lock); // releases the lock
         Ok(m)
     }
 
@@ -134,7 +140,7 @@ impl Store {
         let pid = meta.i64_of("worker_pid").unwrap_or(0);
         let id = meta.str_of("run_id").unwrap_or("").to_string();
         let age = util::now_secs() - meta.get("created_ts").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let dead = if pid > 0 { !(util::pid_alive(pid) && util::pid_cmdline_contains(pid, &id)) } else { age > 30.0 };
+        let dead = if pid > 0 { !util::pid_alive(pid) || util::pid_cmdline_mismatch(pid, &id) } else { age > 30.0 };
         if dead && valid_id(&id) {
             if let Ok(m) = self.update_meta(&id, |m| {
                 // Re-check under the fresh copy: the worker may have finished in the meantime.
