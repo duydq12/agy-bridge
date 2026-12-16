@@ -4,8 +4,8 @@
       "command": "/ABSOLUTE/PATH/agy-bridge/target/release/agy-bridge",
       "args": ["mcp"],
       "env": {
-        "CLAUDE_AGY_HOME": "/home/YOU/.claude-agy",
-        "CLAUDE_AGY_BIN": "/home/YOU/.gemini/bin/agy"
+        "AGY_BRIDGE_HOME": "/home/YOU/.agy-bridge",
+        "AGY_BRIDGE_BIN": "/home/YOU/.gemini/bin/agy"
       }
     }
   }

@@ -21,7 +21,7 @@ pub struct Config {
     pub home: PathBuf,
     /// The real agy binary (absolute path or a name on PATH). Never run directly: always through the box.
     pub agy_bin: String,
-    /// `bwrap` (bubblewrap): `CLAUDE_AGY_BWRAP`, else the first one on PATH.
+    /// `bwrap` (bubblewrap): `AGY_BRIDGE_BWRAP`, else the first one on PATH.
     pub bwrap: String,
     /// Login home of the box (agy's own sign-in and sessions, separate from the user's keyring).
     pub box_home: Option<PathBuf>,
@@ -34,14 +34,14 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Config {
         let home_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        let home = std::env::var("CLAUDE_AGY_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&home_dir).join(".claude-agy"));
+        let home = std::env::var("AGY_BRIDGE_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&home_dir).join(".agy-bridge"));
         let default_agy = PathBuf::from(&home_dir).join(".gemini/bin/agy");
-        let agy_bin = std::env::var("CLAUDE_AGY_BIN").unwrap_or_else(|_| if default_agy.exists() { default_agy.to_string_lossy().into_owned() } else { "agy".into() });
+        let agy_bin = std::env::var("AGY_BRIDGE_BIN").unwrap_or_else(|_| if default_agy.exists() { default_agy.to_string_lossy().into_owned() } else { "agy".into() });
         let agy_bin = sandbox::which(&agy_bin).unwrap_or(agy_bin);
-        let bwrap = std::env::var("CLAUDE_AGY_BWRAP").ok().filter(|s| !s.is_empty()).or_else(|| sandbox::which("bwrap")).unwrap_or_else(|| "bwrap".into());
+        let bwrap = std::env::var("AGY_BRIDGE_BWRAP").ok().filter(|s| !s.is_empty()).or_else(|| sandbox::which("bwrap")).unwrap_or_else(|| "bwrap".into());
         let worker_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agy-bridge"));
-        let box_home = std::env::var("CLAUDE_AGY_BOX_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
-        let box_ro = std::env::var("CLAUDE_AGY_BOX_RO").ok().map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect());
+        let box_home = std::env::var("AGY_BRIDGE_BOX_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
+        let box_ro = std::env::var("AGY_BRIDGE_BOX_RO").ok().map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect());
         Config { home, agy_bin, bwrap, box_home, box_ro, worker_exe }
     }
 

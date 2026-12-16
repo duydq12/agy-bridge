@@ -53,10 +53,10 @@ cargo build --release
 ./target/release/agy-bridge usage         # prints your agy quota (read through the box)
 ```
 
-Optionally put `target/release/agy-bridge` on your `PATH`. State lives in `~/.claude-agy` (`CLAUDE_AGY_HOME` or `--home`);
-the agy binary is `~/.gemini/bin/agy` or `agy` from `PATH` (`CLAUDE_AGY_BIN` or `--agy`); `bwrap` is found on `PATH` (`CLAUDE_AGY_BWRAP`);
-the box's agy data (sign-in, sessions) lives in `<home>/box-home` (`CLAUDE_AGY_BOX_HOME` or `--box-home`); read-only toolchain mounts are
-`~/.cargo/bin` and `~/.rustup` unless `CLAUDE_AGY_BOX_RO` (colon separated) says otherwise.
+Optionally put `target/release/agy-bridge` on your `PATH`. State lives in `~/.agy-bridge` (`AGY_BRIDGE_HOME` or `--home`);
+the agy binary is `~/.gemini/bin/agy` or `agy` from `PATH` (`AGY_BRIDGE_BIN` or `--agy`); `bwrap` is found on `PATH` (`AGY_BRIDGE_BWRAP`);
+the box's agy data (sign-in, sessions) lives in `<home>/box-home` (`AGY_BRIDGE_BOX_HOME` or `--box-home`); read-only toolchain mounts are
+`~/.cargo/bin` and `~/.rustup` unless `AGY_BRIDGE_BOX_RO` (colon separated) says otherwise.
 
 ### First run
 
@@ -104,7 +104,7 @@ Example, a bug fix with an acceptance test:
 agy-bridge run --repo . --task T-123 --model neon-high \
   --prompt "Fix the failing test in tests/test_calc.py. Do not modify the tests. Run python3 -m unittest -q until it is green."
 agy-bridge verify RUN_ID     # applies cleanly? which tests are already green at the final tree?
-git apply ~/.claude-agy/runs/RUN_ID/patch.diff
+git apply ~/.agy-bridge/runs/RUN_ID/patch.diff
 ```
 
 Exit status of `run`/`follow`: `0` done (and check passed), `3` done but the check failed, `1` failed / cancelled / timed

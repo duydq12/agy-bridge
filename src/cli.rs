@@ -41,8 +41,8 @@ USAGE
   agy-bridge check cited-lines [--file OUT] [--root DIR]
   agy-bridge help
 
-GLOBAL  --home DIR (store, default ~/.claude-agy)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
-ENV     CLAUDE_AGY_HOME, CLAUDE_AGY_BIN, CLAUDE_AGY_BWRAP, CLAUDE_AGY_BOX_HOME, CLAUDE_AGY_BOX_RO (read-only toolchain
+GLOBAL  --home DIR (store, default ~/.agy-bridge)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
+ENV     AGY_BRIDGE_HOME, AGY_BRIDGE_BIN, AGY_BRIDGE_BWRAP, AGY_BRIDGE_BOX_HOME, AGY_BRIDGE_BOX_RO (read-only toolchain
         mounts, colon separated; default ~/.cargo/bin and ~/.rustup)
 
 agy runs in a throwaway checkout of HEAD inside a bubblewrap box (empty $HOME, cleared environment, only the checkout
