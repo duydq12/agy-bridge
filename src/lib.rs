@@ -7,6 +7,7 @@ pub mod export;
 pub mod fence;
 pub mod job;
 pub mod json;
+pub mod logs;
 pub mod mcp;
 pub mod perms;
 pub mod quota;

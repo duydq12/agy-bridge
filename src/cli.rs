@@ -3,6 +3,7 @@
 use crate::checks;
 use crate::core::{self, RunOptions, DEFAULT_MODEL};
 use crate::json::Value;
+use crate::logs;
 use crate::mcp;
 use crate::quota;
 use crate::store::{self, Config, Store};
@@ -12,7 +13,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const BOOL_FLAGS: [&str; 12] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes"];
+const BOOL_FLAGS: [&str; 15] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
 
 const HELP: &str = "claude-agy: bridge between Claude Code and Antigravity (agy)
 
@@ -24,6 +25,7 @@ USAGE
   claude-agy show    RUN_ID [--out] [--full] [--json]
   claude-agy wait    ID [--timeout S]               (run id or council id)
   claude-agy cancel  RUN_ID
+  claude-agy logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
   claude-agy follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]
   claude-agy council --models a,b[,c] (same options as run)
   claude-agy usage   [--json]
@@ -318,6 +320,46 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
             println!("{}", core::cancel_run(&store, id)?);
             Ok(0)
         }
+        "logs" => {
+            let id = a.pos.first().ok_or("logs needs a run id")?;
+            let src = logs::Source::parse(a.get("source").map(|s| s.as_str()).unwrap_or("agy"))?;
+            let mut o = logs::Opts::default();
+            if let Some(n) = a.num::<usize>("tail")? {
+                o.tail = n;
+            }
+            if let Some(l) = a.get("level") {
+                o.min_level = logs::Level::parse(l)?;
+            }
+            o.all = a.flag("all");
+            o.redact = a.flag("redact");
+            if a.flag("follow") {
+                // a run that was just started has no log yet: wait for the file while the run is alive
+                let path = logs::path_for(&store, id, src)?;
+                let t0 = std::time::Instant::now();
+                while !path.exists() && t0.elapsed() < Duration::from_secs(120) {
+                    if store::is_terminal(core::get_run(&store, id)?.str_of("status").unwrap_or("")) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+            let (path, v) = logs::for_run(&store, id, src, &o)?;
+            eprintln!(
+                "# {} ({} lines, showing {}{}{})",
+                path.display(),
+                v.total_lines,
+                v.shown_lines,
+                if v.noise_hidden > 0 { format!(", {} file_watcher noise lines hidden: --all", v.noise_hidden) } else { String::new() },
+                if o.redact { format!(", {} redactions", v.redactions) } else { String::new() }
+            );
+            if !v.text.is_empty() {
+                println!("{}", v.text);
+            }
+            if a.flag("follow") {
+                follow_log(&store, id, src, &o, &path)?;
+            }
+            Ok(0)
+        }
         "usage" => {
             let u = quota::read_usage(&store.cfg.agy_bin)?;
             if json {
@@ -399,4 +441,34 @@ fn finish_start(store: &Store, id: &str, a: &Args, json: bool) -> Result<i32, St
     let m = wait_with_progress(store, id, a.flag("quiet"))?;
     print_meta(&m, json);
     Ok(exit_for(&m))
+}
+
+/// Print what is appended to a log until the run is finished and the file stops growing.
+fn follow_log(store: &Store, id: &str, src: logs::Source, o: &logs::Opts, path: &std::path::Path) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut offset = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut pending = String::new();
+    let home = std::env::var("HOME").unwrap_or_default();
+    loop {
+        let finished = store::is_terminal(core::get_run(store, id)?.str_of("status").unwrap_or(""));
+        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if len > offset {
+            let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            offset += buf.len() as u64;
+            pending.push_str(&String::from_utf8_lossy(&buf));
+            if let Some(i) = pending.rfind('\n') {
+                let complete: String = pending.drain(..=i).collect();
+                let v = logs::render(&complete, src, &logs::Opts { tail: usize::MAX, ..o.clone() }, &home);
+                if !v.text.is_empty() {
+                    println!("{}", v.text);
+                }
+            }
+        } else if finished {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
 }

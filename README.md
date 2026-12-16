@@ -44,6 +44,7 @@ claude-agy list    [--task ID] [--limit N] [--json]
 claude-agy show    RUN_ID [--out] [--json]
 claude-agy wait    ID [--timeout S]                  # run id or council id
 claude-agy cancel  RUN_ID
+claude-agy logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
 claude-agy follow  RUN_ID --prompt TEXT [--check CMD]   # same agy session
 claude-agy council --models hydrogen-high,neon-high --prompt TEXT   # same prompt to 2-3 models, side by side
 claude-agy usage   [--json]
@@ -140,10 +141,30 @@ Every job also leaves data **inside agy**, outside our store. Measured on 2026-1
   shared, live database of the IDE (verified to work with a real run, but it is agy's own data, not ours).
   Reload the VS Code window if the list does not refresh.
 
+### Reading logs
+
+`claude-agy logs RUN_ID` shows the tail of one of four logs of a run (`--source`):
+
+| source | file | content |
+|---|---|---|
+| `agy` (default) | `agy.log` | agy's own process log (ACP requests, auth, errors) from `agy acp --log-file` |
+| `events` | `log.ndjson` | our log, formatted: permission decisions (`ALLOW execute [read-only pipeline] ...`), tool calls, context size, stop reason |
+| `stderr`, `worker` | `agy.stderr`, `worker.log` | usually empty |
+
+`--tail N` (default 100) counts lines after filtering. `--level warn|error` keeps records of that severity and above (continuation lines stay with
+their record). By default the known noise is hidden: agy's file watcher logs one *error* per temp file ("skipping empty or temp file"), 514 of the 517
+error lines of a 616-line log; the header says how many were hidden, `--all` shows them. `--follow` keeps printing what is appended, waits for a log
+that does not exist yet, and stops when the run has finished. `--redact` replaces e-mail addresses, API tokens / JWTs / bearer values and your home
+directory. The raw `agy.log` contains the signed-in account's e-mail address, so the log is **not** safe to paste around unredacted. Runs made before
+`--log-file` was added have no `agy.log`; the command says so.
+
+The MCP tool `agy_logs` (`id`, `source`, `tail` up to 300, `level`) always redacts, returns at most the last 8000 characters, and fences the text as
+untrusted with a per-call nonce (log lines can echo file or model text); the header gives the path of the full file.
+
 ## MCP server and Claude Code
 
 Tools: `agy_run` (async, returns a run id), `agy_wait`, `agy_result`, `agy_list`, `agy_cancel`, `agy_follow`, `agy_council`,
-`agy_usage`. `agy_run` accepts `prompt repo model task_id diff inputs paths out_name max_tokens timeout_s budget_pct check`.
+`agy_usage`, `agy_logs`. `agy_run` accepts `prompt repo model task_id diff inputs paths out_name max_tokens timeout_s budget_pct check`.
 `allow_spend`, `allow_hits` and the quota thresholds are **not** offered to the model, `budget_pct` can only be lowered, inputs
 must lie inside the repo. `agy_result` returns a short summary, the check result, the path of the full file and the output
 (up to `max_chars`) between `<<<AGY-UNTRUSTED nonce>>>` markers with a fresh random nonce per call.
@@ -191,7 +212,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 96 tests, no quota, no network
+cargo test        # 109 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, permission rules (allowed and rejected cases, symlink escapes), the scanner, quota parsing and guard, fence,

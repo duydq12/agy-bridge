@@ -17,8 +17,10 @@ fn is_domain(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-')
 }
 
-fn has_email(line: &str) -> bool {
+/// Char-index spans (start, end) of e-mail addresses that are not on the safe list.
+fn email_spans(line: &str) -> Vec<(usize, usize)> {
     let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
     for (i, &c) in chars.iter().enumerate() {
         if c != '@' {
             continue;
@@ -32,7 +34,9 @@ fn has_email(line: &str) -> bool {
             e += 1;
         }
         let local: String = chars[s..i].iter().collect();
-        let domain: String = chars[i + 1..e].iter().collect::<String>().trim_end_matches('.').to_lowercase();
+        let raw_domain: String = chars[i + 1..e].iter().collect();
+        let domain = raw_domain.trim_end_matches('.').to_lowercase();
+        let e = e - (raw_domain.len() - raw_domain.trim_end_matches('.').len());
         if local.is_empty() || !domain.contains('.') {
             continue;
         }
@@ -47,9 +51,13 @@ fn has_email(line: &str) -> bool {
         if (l == "git" && domain == "github.com") || (l == "noreply" && domain == "anthropic.com") {
             continue;
         }
-        return true;
+        out.push((s, e));
     }
-    false
+    out
+}
+
+fn has_email(line: &str) -> bool {
+    !email_spans(line).is_empty()
 }
 
 /// Find a token starting with `prefix` followed by at least `min` chars of `ok`.
@@ -258,5 +266,125 @@ mod tests {
         let h = scan_text("ok\nthe user nguyen van a here\n", "prompt", &deny);
         assert_eq!(h, vec![Hit { kind: "denylist", line: 2, source: "prompt".into() }]);
         assert!(!describe(&h).contains("nguyen"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Redaction (for logs shown to a model): same detectors as the scanner, but replacing instead of refusing
+// ---------------------------------------------------------------------------------------------
+
+const TOKEN_PREFIXES: [(&str, usize); 11] = [
+    ("AKIA", 16),
+    ("AIza", 35),
+    ("ghp_", 30),
+    ("gho_", 30),
+    ("ghu_", 30),
+    ("ghs_", 30),
+    ("github_pat_", 30),
+    ("sk-", 20),
+    ("xoxb-", 20),
+    ("xoxp-", 20),
+    ("ya29.", 20),
+];
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+}
+
+fn looks_like_token(w: &str) -> bool {
+    TOKEN_PREFIXES.iter().any(|(p, min)| w.starts_with(p) && w.len() >= p.len() + min) || (w.starts_with("eyJ") && w.len() > 20 && w.contains(".eyJ"))
+}
+
+/// Replace e-mail addresses, API tokens / JWTs / bearer values and the home directory. Returns the text and the number of replacements.
+pub fn redact(text: &str, home: &str) -> (String, usize) {
+    let mut n = 0usize;
+    let mut out = String::with_capacity(text.len());
+    let home = home.trim_end_matches('/');
+    for (i, raw_line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let mut line = raw_line.to_string();
+        if home.len() > 1 && line.contains(home) {
+            n += line.matches(home).count();
+            line = line.replace(home, "~");
+        }
+        // e-mail addresses: replace the spans found by the scanner's detector, right to left
+        let mut spans = email_spans(&line);
+        if !spans.is_empty() {
+            let chars: Vec<char> = line.chars().collect();
+            spans.sort();
+            let mut res = String::new();
+            let mut at = 0;
+            for (s, e) in spans {
+                if s < at {
+                    continue;
+                }
+                res.extend(&chars[at..s]);
+                res.push_str("[email]");
+                n += 1;
+                at = e;
+            }
+            res.extend(&chars[at..]);
+            line = res;
+        }
+        // tokens, word by word
+        let chars: Vec<char> = line.chars().collect();
+        let mut res = String::new();
+        let mut j = 0;
+        let mut after_bearer = false;
+        while j < chars.len() {
+            if is_word_char(chars[j]) {
+                let s = j;
+                while j < chars.len() && is_word_char(chars[j]) {
+                    j += 1;
+                }
+                let w: String = chars[s..j].iter().collect();
+                if looks_like_token(&w) || (after_bearer && w.len() >= 16) {
+                    res.push_str("[token]");
+                    n += 1;
+                } else {
+                    res.push_str(&w);
+                }
+                after_bearer = w.eq_ignore_ascii_case("bearer");
+            } else {
+                res.push(chars[j]);
+                if !chars[j].is_whitespace() {
+                    after_bearer = false;
+                }
+                j += 1;
+            }
+        }
+        out.push_str(&res);
+    }
+    (out, n)
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::*;
+
+    #[test]
+    fn replaces_email_token_home_and_bearer() {
+        let t = "user jane.doe@corp.io at /home/duydq/x with ghp_abcdefghijklmnopqrstuvwxyz0123456789 and Authorization: Bearer abcdefghijklmnop1234 and key AKIAABCDEFGHIJKLMNOP";
+        let (r, n) = redact(t, "/home/duydq");
+        assert_eq!(r, "user [email] at ~/x with [token] and Authorization: Bearer [token] and key [token]");
+        assert_eq!(n, 5);
+    }
+
+    #[test]
+    fn clean_text_is_unchanged() {
+        let t = "I1216 17:10:28.489985 1 serve.go:30] Starting ACP server (pid 789018)\n    indented { \"a\": 1 }\n\n";
+        assert_eq!(redact(t, "/home/duydq"), (t.to_string(), 0));
+        // a short home like "/" must not mangle every slash
+        assert_eq!(redact("a/b/c", "/").0, "a/b/c");
+        assert_eq!(redact("noreply@anthropic.com", "").1, 0, "safe addresses are kept");
+    }
+
+    #[test]
+    fn jwt_and_ya29() {
+        let (r, n) = redact("t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc and ya29.a0AfH6SMBxxxxxxxxxxxxxxxxxxxxxxxx", "");
+        assert_eq!(r, "t=[token] and [token]");
+        assert_eq!(n, 2);
     }
 }

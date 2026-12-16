@@ -4,7 +4,8 @@
       "mcp__claude-agy__agy_usage",
       "mcp__claude-agy__agy_list",
       "mcp__claude-agy__agy_wait",
-      "mcp__claude-agy__agy_result"
+      "mcp__claude-agy__agy_result",
+      "mcp__claude-agy__agy_logs"
     ],
     "ask": [
       "mcp__claude-agy__agy_run",

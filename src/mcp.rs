@@ -65,6 +65,7 @@ pub fn tool_list() -> Value {
     tools.push(t("agy_follow", "Continue the same agy session of a finished run with a follow-up prompt (new run id).", schema(vec![("id", str_prop("run id to follow")), ("prompt", str_prop("follow-up prompt")), ("task_id", str_prop("task id")), ("check", str_prop("check, as in agy_run")), ("max_tokens", int_prop("context cap")), ("timeout_s", int_prop("wall-time cap"))], &["id", "prompt"])));
     run.push(("models", str_array("2-3 models to ask the same prompt, e.g. [\"hydrogen-high\",\"neon-high\"].")));
     tools.push(t("agy_council", "Ask the same prompt to 2-3 models in parallel; agy_result then gives a side-by-side comparison file. Refused when the combined estimated spend exceeds the budget.", schema(run, &["prompt", "models"])));
+    tools.push(t("agy_logs", "Show the tail of a run's log: agy's own log (default), our event log (permission decisions, tool calls, context size), agy's stderr or the worker log. Known noise is hidden, e-mail addresses, tokens and the home directory are redacted, the text is untrusted and nonce-fenced. Full files stay on disk (path in the reply).", schema(vec![("id", str_prop("run id")), ("source", str_prop("agy (default), events, stderr or worker")), ("tail", int_prop("last N lines after filtering (default 60, max 300)")), ("level", str_prop("minimum severity for the agy log: info (default), warn, error"))], &["id"])));
     tools.push(t("agy_usage", "Show the agy weekly / five-hour quota left per model group.", schema(vec![], &[])));
     Value::Arr(tools)
 }
@@ -175,6 +176,34 @@ pub fn call_tool(store: &Store, name: &str, a: &Value) -> Result<String, String>
             let models = arg_list(a, "models");
             let cid = core::start_council(store, &o, &models)?;
             Ok(format!("started council {} with {} models. Poll with agy_wait (id = council id)", cid, models.len()))
+        }
+        "agy_logs" => {
+            let id = arg_str(a, "id").ok_or("missing id")?;
+            let src = crate::logs::Source::parse(a.str_of("source").unwrap_or("agy"))?;
+            let o = crate::logs::Opts {
+                tail: a.i64_of("tail").unwrap_or(60).clamp(1, 300) as usize,
+                min_level: crate::logs::Level::parse(a.str_of("level").unwrap_or("info"))?,
+                all: false,
+                redact: true, // always: this text goes to a model
+            };
+            let (path, v) = crate::logs::for_run(store, &id, src, &o)?;
+            // keep the END of the text when it is too long
+            let max = 8000usize;
+            let chars: Vec<char> = v.text.chars().collect();
+            let body: String = if chars.len() > max { chars[chars.len() - max..].iter().collect() } else { v.text.clone() };
+            let head = format!(
+                "run {} {} log: {} ({} lines, showing {}{}, {} redactions{}). Full file: {}",
+                id,
+                src.name(),
+                src.file(),
+                v.total_lines,
+                v.shown_lines,
+                if v.noise_hidden > 0 { format!(", {} file_watcher noise lines hidden", v.noise_hidden) } else { String::new() },
+                v.redactions,
+                if chars.len() > max { ", cut to the last 8000 characters" } else { "" },
+                path.display()
+            );
+            Ok(format!("{}\n{}", head, crate::fence::fence(&format!("{} log of run {}", src.name(), id), &body).text))
         }
         "agy_usage" => {
             let u = crate::quota::read_usage(&store.cfg.agy_bin)?;

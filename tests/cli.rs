@@ -139,3 +139,68 @@ fn app_dir_flag_reaches_agy() {
     let args = std::fs::read_to_string(e.state.join("args.log")).unwrap();
     assert!(args.contains("--app-data-dir antigravity"), "{}", args);
 }
+
+#[test]
+fn logs_command_sources_filters_and_errors() {
+    let e = Env::new();
+    let o = cli(&e, &["run", "--prompt", "hello\nFAKE: cite=src/a.rs:1", "--quiet"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let id = out(&cli(&e, &["list"])).split_whitespace().next().unwrap().to_string();
+    // add glog-style content to agy.log: noise, a warning, an email
+    let log = e.store.run_dir(&id).unwrap().join("agy.log");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str("E1216 17:10:28.1 5 file_watcher.go:9] skipping empty or temp file: \nW1216 17:10:28.2 5 cache.go:1] refresh failed for jane.doe@corp.io\nI1216 17:10:28.3 5 a.go:1] home is ");
+    text.push_str(&std::env::var("HOME").unwrap_or_default());
+    text.push('\n');
+    std::fs::write(&log, text).unwrap();
+
+    let o = cli(&e, &["logs", &id]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("fake agy log, session fake-") && out(&o).contains("jane.doe@corp.io"), "local view is raw");
+    assert!(!out(&o).contains("file_watcher") && err(&o).contains("1 file_watcher noise lines hidden"), "{} / {}", out(&o), err(&o));
+    let o = cli(&e, &["logs", &id, "--all"]);
+    assert!(out(&o).contains("file_watcher"));
+    let o = cli(&e, &["logs", &id, "--level", "warn"]);
+    assert!(out(&o).contains("refresh failed") && !out(&o).contains("fake agy log"), "{}", out(&o));
+    let o = cli(&e, &["logs", &id, "--redact", "--tail", "5"]);
+    assert!(out(&o).contains("[email]") && !out(&o).contains("jane.doe"), "{}", out(&o));
+    assert!(err(&o).contains("redactions"));
+    let o = cli(&e, &["logs", &id, "--tail", "1"]);
+    assert_eq!(out(&o).trim().lines().count(), 1);
+
+    let o = cli(&e, &["logs", &id, "--source", "events"]);
+    assert!(out(&o).contains("ALLOW execute [read-only pipeline]") && out(&o).contains("context 1234 tokens") && out(&o).contains("stop end_turn"), "{}", out(&o));
+    let o = cli(&e, &["logs", &id, "--source", "stderr"]);
+    assert_eq!(o.status.code(), Some(0));
+    let o = cli(&e, &["logs", &id, "--source", "nope"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("unknown log source"));
+    let o = cli(&e, &["logs", &id, "--level", "loud"]);
+    assert!(err(&o).contains("unknown level"));
+    let o = cli(&e, &["logs", "20260101-000000-zzzz"]);
+    assert!(err(&o).contains("not found"));
+    // a run recorded before --log-file existed has no agy.log: say why
+    std::fs::remove_file(&log).unwrap();
+    let o = cli(&e, &["logs", &id]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("has no agy.log") && err(&o).contains("--log-file"), "{}", err(&o));
+}
+
+#[test]
+fn logs_follow_streams_a_running_run_and_stops_when_it_ends() {
+    let e = Env::new();
+    let o = cli(&e, &["run", "--prompt", "wait\nFAKE: sleep=4", "--no-wait"]);
+    let id = out(&o).trim().to_string();
+    let t0 = std::time::Instant::now();
+    let o = cli(&e, &["logs", &id, "--source", "events", "--follow"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = out(&o);
+    assert!(text.contains("stop end_turn"), "follow must have printed the events written after it started:\n{}", text);
+    assert!(text.contains("ALLOW execute"), "{}", text);
+    assert!(t0.elapsed() < std::time::Duration::from_secs(30), "follow must end with the run");
+    // following a finished run returns at once
+    let t1 = std::time::Instant::now();
+    let o = cli(&e, &["logs", &id, "--follow"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(t1.elapsed() < std::time::Duration::from_secs(5));
+}
