@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "claude-agy": {
-      "command": "/ABSOLUTE/PATH/agy-bridge/target/release/claude-agy",
+    "agy-bridge": {
+      "command": "/ABSOLUTE/PATH/agy-bridge/target/release/agy-bridge",
       "args": ["mcp"],
       "env": {
         "CLAUDE_AGY_HOME": "/home/YOU/.claude-agy",

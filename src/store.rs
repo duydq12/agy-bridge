@@ -39,7 +39,7 @@ impl Config {
         let agy_bin = std::env::var("CLAUDE_AGY_BIN").unwrap_or_else(|_| if default_agy.exists() { default_agy.to_string_lossy().into_owned() } else { "agy".into() });
         let agy_bin = sandbox::which(&agy_bin).unwrap_or(agy_bin);
         let bwrap = std::env::var("CLAUDE_AGY_BWRAP").ok().filter(|s| !s.is_empty()).or_else(|| sandbox::which("bwrap")).unwrap_or_else(|| "bwrap".into());
-        let worker_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("claude-agy"));
+        let worker_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agy-bridge"));
         let box_home = std::env::var("CLAUDE_AGY_BOX_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
         let box_ro = std::env::var("CLAUDE_AGY_BOX_RO").ok().map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect());
         Config { home, agy_bin, bwrap, box_home, box_ro, worker_exe }

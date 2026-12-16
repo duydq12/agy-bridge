@@ -1,4 +1,4 @@
-# agy-bridge (`claude-agy`)
+# agy-bridge
 
 A small, std-only Rust tool that lets Claude Code (sessions and subagents) **delegate coding tasks to Antigravity** (`agy`, Gemini 4
 models). agy works like `agy` in a terminal (edits files, runs commands and tests, may use the web), but inside a
@@ -7,15 +7,15 @@ It hands back **a patch, a receipt and a report**; Claude validates quickly inst
 
 * **The box.** `agy` runs under `bwrap`: empty `$HOME`, cleared environment, only the checkout is writable, your files, keyring,
   ssh keys and own skills/plugins/MCP servers are not visible. Network stays open (agy needs it, and so can web research).
-* **Permission rules on top.** `agy acp` asks before every tool call; claude-agy answers by rule (see [Safety model](#safety-model)):
+* **Permission rules on top.** `agy acp` asks before every tool call; agy-bridge answers by rule (see [Safety model](#safety-model)):
   **no delete, no move, nothing outside the checkout**, no `sudo`/`ssh`/`docker`/`git push`... `--dangerously-skip-permissions` is never used.
-* **Patch + receipt.** Snapshots are taken by claude-agy (not by agy) in a private git dir: `patch.diff` (`git apply`-able), `receipt.json`
+* **Patch + receipt.** Snapshots are taken by agy-bridge (not by agy) in a private git dir: `patch.diff` (`git apply`-able), `receipt.json`
   (files, flags, commands run, which commands were green **at exactly the final tree**), `commands.log`, and the agy report.
-* **Quick validation.** `claude-agy verify RUN_ID` checks that the patch applies to the repository and lists what agy already proved,
+* **Quick validation.** `agy-bridge verify RUN_ID` checks that the patch applies to the repository and lists what agy already proved,
   so Claude does not repeat it.
 * **Quota guard.** `agy usage` is read before a job (refuse below a threshold), before/after are logged, the weekly quota is
   polled while the job runs, a token cap and wall-time cap cancel runaway jobs.
-* **MCP server.** `claude-agy mcp` exposes it all as tools. Heavy output stays in files; replies are short summaries plus a path;
+* **MCP server.** `agy-bridge mcp` exposes it all as tools. Heavy output stays in files; replies are short summaries plus a path;
   output you do read is fenced with a per-call nonce and marked untrusted.
 
 No third-party crates, no npm, no Python at runtime. `cargo build --release` is all it takes.
@@ -41,19 +41,19 @@ and the `agy` CLI. agy needs its **own sign-in inside the box** (once): see [Fir
 ```
 
 The plugin starts `scripts/run-mcp.sh`, which builds the binary once on first start (`cargo build --release`, about 15 s, std
-only) and then runs `claude-agy mcp`. It adds the MCP server `agy` and the skill `agy-work`. Reconnect with `/mcp` if the
-first start timed out while building. To try it without installing: `claude --plugin-dir /ABSOLUTE/PATH/claude-agy`.
+only) and then runs `agy-bridge mcp`. It adds the MCP server `agy` and the skill `agy-work`. Reconnect with `/mcp` if the
+first start timed out while building. To try it without installing: `claude --plugin-dir /ABSOLUTE/PATH/agy-bridge`.
 
 ### As a plain binary
 
 ```sh
 cargo build --release
-./target/release/claude-agy box login     # once: sign agy in inside the box (see First run)
-./target/release/claude-agy box check     # prints "box ok: Signed in as ..."
-./target/release/claude-agy usage         # prints your agy quota (read through the box)
+./target/release/agy-bridge box login     # once: sign agy in inside the box (see First run)
+./target/release/agy-bridge box check     # prints "box ok: Signed in as ..."
+./target/release/agy-bridge usage         # prints your agy quota (read through the box)
 ```
 
-Optionally put `target/release/claude-agy` on your `PATH`. State lives in `~/.claude-agy` (`CLAUDE_AGY_HOME` or `--home`);
+Optionally put `target/release/agy-bridge` on your `PATH`. State lives in `~/.claude-agy` (`CLAUDE_AGY_HOME` or `--home`);
 the agy binary is `~/.gemini/bin/agy` or `agy` from `PATH` (`CLAUDE_AGY_BIN` or `--agy`); `bwrap` is found on `PATH` (`CLAUDE_AGY_BWRAP`);
 the box's agy data (sign-in, sessions) lives in `<home>/box-home` (`CLAUDE_AGY_BOX_HOME` or `--box-home`); read-only toolchain mounts are
 `~/.cargo/bin` and `~/.rustup` unless `CLAUDE_AGY_BOX_RO` (colon separated) says otherwise.
@@ -63,9 +63,9 @@ the box's agy data (sign-in, sessions) lives in `<home>/box-home` (`CLAUDE_AGY_B
 Your normal `agy` login is stored in your desktop keyring, which the box cannot (and must not) reach. So the box has its own sign-in:
 
 ```sh
-claude-agy box login     # prints a URL, you open it, paste the code back; the token is a mode-600 file in <home>/box-home
-claude-agy box check     # box ok: Signed in as ...
-claude-agy box show      # prints the exact bwrap command line, so you can read what agy can see
+agy-bridge box login     # prints a URL, you open it, paste the code back; the token is a mode-600 file in <home>/box-home
+agy-bridge box check     # box ok: Signed in as ...
+agy-bridge box show      # prints the exact bwrap command line, so you can read what agy can see
 ```
 
 It is the same Google account and the same quota as your host agy. The token file is readable by agy inside the box (that is how it works);
@@ -74,25 +74,25 @@ it is not readable by anything else of yours. A run **refuses to start** when th
 ## CLI
 
 ```text
-claude-agy run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
+agy-bridge run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
                    [--input FILE]... [--path P]... [--out-name NAME] [--check CMD] [--max-tokens N] [--timeout S]
                    [--budget PCT] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N] [--allow-spend] [--allow-hits]
                    [--no-wait] [--json]
-claude-agy verify  RUN_ID [--repo DIR]            # read-only: does the patch apply, what did agy already prove
-claude-agy list    [--task ID] [--limit N] [--json]
-claude-agy show    RUN_ID [--out] [--full] [--json]
-claude-agy wait    ID [--timeout S]               # run id or council id
-claude-agy cancel  RUN_ID
-claude-agy logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
-claude-agy follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]   # same agy session
-claude-agy council --models hydrogen-high,neon-high --prompt TEXT   # same task to 2-3 models, side by side
-claude-agy usage   [--json]
-claude-agy box login | check | show               # the box's own agy sign-in; readiness; the exact bwrap command line
-claude-agy skills list | pin                      # the hash-pinned skills allowlist (CLI only, never over MCP)
-claude-agy gc      [--older-than DAYS] [--runs]
-claude-agy gc --agy-sessions [--older-than DAYS] [--yes]   # clean agy conversations we created (dry run without --yes)
-claude-agy mcp                                    # MCP server on stdio
-claude-agy check cited-lines [--file OUT] [--root DIR]
+agy-bridge verify  RUN_ID [--repo DIR]            # read-only: does the patch apply, what did agy already prove
+agy-bridge list    [--task ID] [--limit N] [--json]
+agy-bridge show    RUN_ID [--out] [--full] [--json]
+agy-bridge wait    ID [--timeout S]               # run id or council id
+agy-bridge cancel  RUN_ID
+agy-bridge logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
+agy-bridge follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]   # same agy session
+agy-bridge council --models hydrogen-high,neon-high --prompt TEXT   # same task to 2-3 models, side by side
+agy-bridge usage   [--json]
+agy-bridge box login | check | show               # the box's own agy sign-in; readiness; the exact bwrap command line
+agy-bridge skills list | pin                      # the hash-pinned skills allowlist (CLI only, never over MCP)
+agy-bridge gc      [--older-than DAYS] [--runs]
+agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   # clean agy conversations we created (dry run without --yes)
+agy-bridge mcp                                    # MCP server on stdio
+agy-bridge check cited-lines [--file OUT] [--root DIR]
 ```
 
 Models are agy model ids (`gemini-4-hydrogen-high`); a short name such as `neon-high` gets the `gemini-4-` prefix.
@@ -101,9 +101,9 @@ The default is `gemini-4-hydrogen-high`. A model that agy rejects fails the run,
 Example, a bug fix with an acceptance test:
 
 ```sh
-claude-agy run --repo . --task T-123 --model neon-high \
+agy-bridge run --repo . --task T-123 --model neon-high \
   --prompt "Fix the failing test in tests/test_calc.py. Do not modify the tests. Run python3 -m unittest -q until it is green."
-claude-agy verify RUN_ID     # applies cleanly? which tests are already green at the final tree?
+agy-bridge verify RUN_ID     # applies cleanly? which tests are already green at the final tree?
 git apply ~/.claude-agy/runs/RUN_ID/patch.diff
 ```
 
@@ -135,7 +135,7 @@ binary_files risky violations commands green_at_final[] patch patch_sha256`. Fla
 A **violation** (a tracked file deleted, a write inside `.git`, a nested repository, a snapshot that cannot be taken) sets status
 `violation` and produces **no patch**: the run is void and the human decides. Deleting is the one thing agy may never do.
 
-`claude-agy verify RUN_ID` is read-only: the patch is unchanged (sha256), it applies to the repository's current `HEAD` (`git apply --check`, which changes nothing), what to look at (flags), and the list of commands already green at the final tree. Nothing is applied: `git apply` is
+`agy-bridge verify RUN_ID` is read-only: the patch is unchanged (sha256), it applies to the repository's current `HEAD` (`git apply --check`, which changes nothing), what to look at (flags), and the list of commands already green at the final tree. Nothing is applied: `git apply` is
 yours. Claude's job is then a quick read of `patch.diff` and, if wanted, the wider test suite, not repeating agy's work.
 
 ### The run store
@@ -154,7 +154,7 @@ worktree out_rel created started finished seconds session_id stop_reason cancel_
 permissions{allowed,rejected} violations changes commands_run tests_green_at_final patch_path patch_sha256 usage_before usage_after
 weekly_spent_pct estimate_pct check verified box warnings error`. Status is one of `queued running done failed cancelled timeout
 over_tokens over_budget violation too_many_rejections`. A worker that dies is detected and the run marked failed.
-`claude-agy gc` removes worktrees (and with `--runs` whole runs) of finished runs; a `follow` rebuilds a removed worktree from the
+`agy-bridge gc` removes worktrees (and with `--runs` whole runs) of finished runs; a `follow` rebuilds a removed worktree from the
 recorded commit and re-applies the parent's patch.
 
 ### Check hook
@@ -187,14 +187,14 @@ Every job also leaves data **inside agy**, outside our store. Measured on 2026-1
 * `meta.json` has `agy_data` (store name, conversation path, brain path, bytes, log path, `deleted`), and `show` prints it.
   The agy conversation title is chosen by the model; the link back to our run is the workspace path
   (`.../runs/<run_id>/wt`) stored in the agy index, and `session_id` in `meta.json`.
-* **Cleaning.** `claude-agy gc --agy-sessions` (dry run) / `--yes` runs `agy conversations clean` for the sessions **we** created only
+* **Cleaning.** `agy-bridge gc --agy-sessions` (dry run) / `--yes` runs `agy conversations clean` for the sessions **we** created only
   (ids come from our store; your own conversations are never touched), then removes the leftover `brain/<session>`: `agy conversations clean`
   deletes the conversation and its index row but leaves `brain/` behind. A cleaned run cannot be `follow`ed. Sessions younger than
   `--older-than` days, and sessions of running runs, are skipped.
 
 ### Reading logs
 
-`claude-agy logs RUN_ID` shows the tail of one of four logs of a run (`--source`):
+`agy-bridge logs RUN_ID` shows the tail of one of four logs of a run (`--source`):
 
 | source | file | content |
 |---|---|---|
@@ -227,8 +227,8 @@ Register it (pick one):
 # as a plugin (see Install): tools are named mcp__plugin_agy-bridge_agy__agy_run, ...
 /plugin install agy-bridge@agy-bridge
 
-# without the plugin, project scope, writes .mcp.json: tools are named mcp__claude-agy__agy_run, ...
-claude mcp add --scope project claude-agy -- /ABSOLUTE/PATH/agy-bridge/target/release/claude-agy mcp
+# without the plugin, project scope, writes .mcp.json: tools are named mcp__agy-bridge__agy_run, ...
+claude mcp add --scope project agy-bridge -- /ABSOLUTE/PATH/agy-bridge/target/release/agy-bridge mcp
 ```
 
 or copy [examples/mcp.json](examples/mcp.json). A sensible permission split is in
@@ -240,11 +240,11 @@ jobs asks. The skill `agy-work` tells Claude when and how to use the tools.
 
 Two layers. **The box is the wall; the rules are a filter in front of it.**
 
-**1. The box** ([src/sandbox.rs](src/sandbox.rs), `claude-agy box show`): `bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc
+**1. The box** ([src/sandbox.rs](src/sandbox.rs), `agy-bridge box show`): `bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc
 --unshare-uts --clearenv`; `/usr` and `/etc` read-only; `$HOME` is an empty tmpfs; the agy binary and toolchains read-only; the checkout
 and the box's own agy data writable; nothing else of yours exists. Environment variables of yours are gone (`env` is empty except
 `HOME PATH LANG TERM`). agy's own skills, plugins and MCP servers are masked: only a hash-pinned allowlist
-(`claude-agy skills pin`, verified before every start; an extra, changed, missing or symlinked file refuses the run) is mounted, read-only.
+(`agy-bridge skills pin`, verified before every start; an extra, changed, missing or symlinked file refuses the run) is mounted, read-only.
 That is the defence against third-party skills and prompt injection through them. Measured with real `bwrap`: a canary file outside the box
 is invisible, an env secret is invisible, writes to `$HOME` do not reach the real home, the network works.
 
@@ -300,7 +300,7 @@ crash; prompt: fix `calc.py`, do not touch the tests): status `done`, 26 s, 12k 
 5 allowed and 0 rejected (`python3 -m unittest -q` twice, one edit of `calc.py`, `git status -s`, the report), patch `+3/-1` in one file,
 `green_at_final=1` (the final test run), `verify`: "applies cleanly", no violation. The patch, the report and the permission log agreed.
 Earlier the same day a headless Claude Code session drove the MCP tools of the review-only prototype against this repository
-([docs/findings/e3_claude_agy_self_review.md](docs/findings/e3_claude_agy_self_review.md)); plugin loading was verified with
+([docs/findings/e3_agy_bridge_self_review.md](docs/findings/e3_agy_bridge_self_review.md)); plugin loading was verified with
 `claude --plugin-dir` (server `plugin:agy-bridge:agy` connected).
 
 ## What was taken from, and left out of, third-party MCP servers

@@ -16,30 +16,30 @@ use std::time::Duration;
 
 const BOOL_FLAGS: [&str; 15] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
 
-const HELP: &str = "claude-agy: delegate coding tasks from Claude Code to Antigravity (agy) inside a box
+const HELP: &str = "agy-bridge: delegate coding tasks from Claude Code to Antigravity (agy) inside a box
 
 USAGE
-  claude-agy run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
+  agy-bridge run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
                      [--input FILE]... [--path P]... [--out-name NAME] [--check CMD] [--max-tokens N] [--timeout S]
                      [--budget PCT] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N] [--allow-spend] [--allow-hits]
                      [--no-wait] [--json]
-  claude-agy verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
-  claude-agy list    [--task ID] [--limit N] [--json]
-  claude-agy show    RUN_ID [--out] [--full] [--json]
-  claude-agy wait    ID [--timeout S]               (run id or council id)
-  claude-agy cancel  RUN_ID
-  claude-agy logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
-  claude-agy follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]
-  claude-agy council --models a,b[,c] (same options as run)
-  claude-agy usage   [--json]
-  claude-agy box login      (sign agy in INSIDE the box, once: separate from your keyring)
-  claude-agy box check|show (is the box ready? print exactly how agy is started)
-  claude-agy skills list|pin (the hash-pinned skills allowlist: by default agy sees none of your skills or plugins)
-  claude-agy gc      [--older-than DAYS] [--runs]   (remove checkouts, or whole runs)
-  claude-agy gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy conversations WE created; dry run without --yes)
-  claude-agy mcp                                    (MCP server on stdio)
-  claude-agy check cited-lines [--file OUT] [--root DIR]
-  claude-agy help
+  agy-bridge verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
+  agy-bridge list    [--task ID] [--limit N] [--json]
+  agy-bridge show    RUN_ID [--out] [--full] [--json]
+  agy-bridge wait    ID [--timeout S]               (run id or council id)
+  agy-bridge cancel  RUN_ID
+  agy-bridge logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
+  agy-bridge follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]
+  agy-bridge council --models a,b[,c] (same options as run)
+  agy-bridge usage   [--json]
+  agy-bridge box login      (sign agy in INSIDE the box, once: separate from your keyring)
+  agy-bridge box check|show (is the box ready? print exactly how agy is started)
+  agy-bridge skills list|pin (the hash-pinned skills allowlist: by default agy sees none of your skills or plugins)
+  agy-bridge gc      [--older-than DAYS] [--runs]   (remove checkouts, or whole runs)
+  agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy conversations WE created; dry run without --yes)
+  agy-bridge mcp                                    (MCP server on stdio)
+  agy-bridge check cited-lines [--file OUT] [--root DIR]
+  agy-bridge help
 
 GLOBAL  --home DIR (store, default ~/.claude-agy)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
 ENV     CLAUDE_AGY_HOME, CLAUDE_AGY_BIN, CLAUDE_AGY_BWRAP, CLAUDE_AGY_BOX_HOME, CLAUDE_AGY_BOX_RO (read-only toolchain
@@ -435,7 +435,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                 println!("# {}\n{}", script.display(), std::fs::read_to_string(&script).unwrap_or_default().replace(" '--", "\n  '--"));
                 Ok(0)
             }
-            _ => Err("usage: claude-agy box login|check|show".into()),
+            _ => Err("usage: agy-bridge box login|check|show".into()),
         },
         "skills" => match a.pos.first().map(|s| s.as_str()) {
             Some("list") => {
@@ -454,7 +454,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                 println!("Review these files first: a pinned skill is read by agy as trusted instructions.");
                 Ok(0)
             }
-            _ => Err("usage: claude-agy skills list|pin".into()),
+            _ => Err("usage: agy-bridge skills list|pin".into()),
         },
         "mcp" => {
             mcp::serve(store);
@@ -462,7 +462,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
         }
         "check" => {
             if a.pos.first().map(|s| s.as_str()) != Some("cited-lines") {
-                return Err("usage: claude-agy check cited-lines [--file OUT] [--root DIR]".into());
+                return Err("usage: agy-bridge check cited-lines [--file OUT] [--root DIR]".into());
             }
             let file = a.get("file").cloned().or_else(|| std::env::var("AGY_OUT").ok()).ok_or("give --file or set AGY_OUT")?;
             let root = a.get("root").cloned().or_else(|| std::env::var("AGY_WORKTREE").ok()).unwrap_or_else(|| ".".into());
@@ -486,7 +486,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                 }
             }
         }
-        other => Err(format!("unknown command {:?}; try `claude-agy help`", other)),
+        other => Err(format!("unknown command {:?}; try `agy-bridge help`", other)),
     }
 }
 

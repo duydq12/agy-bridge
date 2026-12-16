@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-pub const SERVER_NAME: &str = "claude-agy";
+pub const SERVER_NAME: &str = "agy-bridge";
 const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Delegates a coding task to Antigravity (agy, Gemini 4). agy works in a throwaway checkout of HEAD inside a box: it may edit files, \

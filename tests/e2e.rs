@@ -1,13 +1,13 @@
 //! End-to-end tests of the core against a fake agy: no quota, no network.
 
 mod common;
-use claude_agy::core::{self, RunOptions};
-use claude_agy::store;
+use agy_bridge::core::{self, RunOptions};
+use agy_bridge::store;
 use common::Env;
 use std::fs;
 use std::time::{Duration, Instant};
 
-fn st(m: &claude_agy::json::Value) -> String {
+fn st(m: &agy_bridge::json::Value) -> String {
     m.str_of("status").unwrap_or("?").to_string()
 }
 
@@ -52,7 +52,7 @@ fn happy_path_records_everything() {
     // no change was made: no patch, an empty receipt
     assert!(!dir.join("patch.diff").exists() && m.str_of("patch_path").is_none());
     assert_eq!(m.path(&["changes", "files"]).and_then(|v| v.as_i64()), Some(0));
-    let receipt = claude_agy::json::Value::parse(&fs::read_to_string(dir.join("receipt.json")).unwrap()).unwrap();
+    let receipt = agy_bridge::json::Value::parse(&fs::read_to_string(dir.join("receipt.json")).unwrap()).unwrap();
     assert_eq!(receipt.str_of("base_tree"), receipt.str_of("final_tree"));
     // the grep agy ran is on record with its exit code and the tree it left behind
     let cmds = fs::read_to_string(dir.join("commands.log")).unwrap();
@@ -104,7 +104,7 @@ fn edits_land_in_the_patch_and_edits_outside_are_rejected() {
     assert!(patch.contains("src/new/dir/c.rs") && !patch.contains("agy_out.md"), "{}", patch);
     assert_eq!(m.path(&["changes", "files"]).and_then(|v| v.as_i64()), Some(2));
     assert!(m.get("violations").and_then(|v| v.as_arr()).unwrap().is_empty());
-    let receipt = claude_agy::json::Value::parse(&fs::read_to_string(dir.join("receipt.json")).unwrap()).unwrap();
+    let receipt = agy_bridge::json::Value::parse(&fs::read_to_string(dir.join("receipt.json")).unwrap()).unwrap();
     assert_eq!(receipt.get("files").and_then(|f| f.as_arr()).unwrap().len(), 2);
     assert_ne!(receipt.str_of("base_tree"), receipt.str_of("final_tree"));
     assert_eq!(receipt.str_of("patch_sha256"), m.str_of("patch_sha256"));
@@ -212,11 +212,11 @@ fn the_box_must_be_ready_or_nothing_starts() {
 #[test]
 fn a_pinned_skills_allowlist_is_enforced_before_every_start() {
     let e = Env::new();
-    let (dir, _) = claude_agy::sandbox::skills_paths(&e.store.cfg.home);
+    let (dir, _) = agy_bridge::sandbox::skills_paths(&e.store.cfg.home);
     fs::create_dir_all(dir.join("lint")).unwrap();
     fs::write(dir.join("lint/SKILL.md"), "be careful\n").unwrap();
     assert!(core::start_run(&e.store, &e.opts("hi")).unwrap_err().contains("no pin"));
-    claude_agy::sandbox::skills_pin(&e.store.cfg.home).unwrap();
+    agy_bridge::sandbox::skills_pin(&e.store.cfg.home).unwrap();
     let m = e.run_to_end(&e.opts("hi"));
     assert_eq!(st(&m), "done", "{}", m.pretty());
     let script = fs::read_to_string(e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("box.sh")).unwrap();
@@ -502,7 +502,7 @@ fn gc_removes_whole_runs_but_never_active_ones() {
     let active = core::start_run(&e.store, &e.opts("FAKE: sleep=20")).unwrap();
     let before: Vec<String> = e.store.list().iter().map(|m| format!("{} {} err={:?} pid={:?}", m.str_of("run_id").unwrap_or("?"), st(m), m.str_of("error"), m.get("worker_pid"))).collect();
     let (n, _) = core::gc(&e.store, 0.0, true).unwrap();
-    assert_eq!(n, 1, "runs before gc: {:?}; now {}", before, claude_agy::util::now_secs());
+    assert_eq!(n, 1, "runs before gc: {:?}; now {}", before, agy_bridge::util::now_secs());
     assert!(e.store.read_meta(done.str_of("run_id").unwrap()).is_err());
     assert!(e.store.read_meta(&active.run_id).is_ok());
     core::cancel_run(&e.store, &active.run_id).unwrap();
@@ -609,7 +609,7 @@ fn gc_agy_sessions_cleans_only_our_finished_sessions() {
     let e = Env::new();
     let m1 = e.run_to_end(&e.opts("one"));
     let m2 = e.run_to_end(&e.opts("two"));
-    let conv = |m: &claude_agy::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "conversation"]).and_then(|v| v.as_str()).unwrap());
+    let conv = |m: &agy_bridge::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "conversation"]).and_then(|v| v.as_str()).unwrap());
     // a conversation of the human in the same store must never be touched
     let foreign = conv(&m1).with_file_name("11111111-foreign-conversation.db");
     fs::write(&foreign, "mine").unwrap();
@@ -631,7 +631,7 @@ fn gc_agy_sessions_cleans_only_our_finished_sessions() {
     assert!(lines.iter().all(|l| l.contains("cleaned")), "{:?}", lines);
     assert!(!conv(&m1).exists() && !conv(&m2).exists());
     assert!(foreign.exists(), "a conversation we did not create was deleted");
-    let brain = |m: &claude_agy::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "brain"]).and_then(|v| v.as_str()).unwrap());
+    let brain = |m: &agy_bridge::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "brain"]).and_then(|v| v.as_str()).unwrap());
     assert!(!brain(&m1).exists() && !brain(&m2).exists(), "agy leaves brain/<sid> behind; gc must remove it");
     // a brain dir that is not one of our sessions is left alone
     let other_brain = brain(&m1).with_file_name("someone-elses-session");
@@ -669,7 +669,7 @@ fn legacy_runs_and_already_gone_conversations_are_recorded_as_cleaned() {
     let id = m.str_of("run_id").unwrap().to_string();
     // simulate a run recorded by an older version (no agy_data) whose conversation is already gone
     e.store.update_meta(&id, |m| {
-        if let claude_agy::json::Value::Obj(items) = m {
+        if let agy_bridge::json::Value::Obj(items) = m {
             items.retain(|(k, _)| k != "agy_data");
         }
     })

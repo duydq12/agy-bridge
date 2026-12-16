@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "claude-agy"
+name = "agy-bridge"
 version = "0.1.0"

@@ -1,4 +1,4 @@
-//! claude-agy: rule-checked agy (Antigravity) jobs for Claude Code, std only.
+//! agy-bridge: rule-checked agy (Antigravity) jobs for Claude Code, std only.
 pub mod acp;
 pub mod checks;
 pub mod cli;

@@ -1,4 +1,4 @@
-//! Fake `bwrap` for tests: understands the options claude-agy passes, applies `--clearenv`, `--setenv`, `--chdir`, ignores
+//! Fake `bwrap` for tests: understands the options agy-bridge passes, applies `--clearenv`, `--setenv`, `--chdir`, ignores
 //! the mounts, then executes the program. It lets the whole pipeline run without namespaces; the real bubblewrap is
 //! exercised by `sandbox::tests::real_bwrap_hides_and_confines`.
 

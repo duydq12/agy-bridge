@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 //! Shared fixture: a temp git repo, a fake agy shim with its own state dir, and a store.
 
-use claude_agy::core::RunOptions;
-use claude_agy::json::Value;
-use claude_agy::store::{Config, Store};
-use claude_agy::util;
+use agy_bridge::core::RunOptions;
+use agy_bridge::json::Value;
+use agy_bridge::store::{Config, Store};
+use agy_bridge::util;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,7 @@ impl Env {
             bwrap: env!("CARGO_BIN_EXE_fake_bwrap").to_string(),
             box_home: Some(box_home),
             box_ro: Some(Vec::new()),
-            worker_exe: PathBuf::from(env!("CARGO_BIN_EXE_claude-agy")),
+            worker_exe: PathBuf::from(env!("CARGO_BIN_EXE_agy-bridge")),
         };
         Env { root, repo, state, shim, store: Store::new(cfg) }
     }
@@ -65,8 +65,8 @@ impl Env {
     }
 
     pub fn run_to_end(&self, o: &RunOptions) -> Value {
-        let l = claude_agy::core::start_run(&self.store, o).expect("start_run");
-        claude_agy::core::wait_run(&self.store, &l.run_id, std::time::Duration::from_secs(60)).unwrap()
+        let l = agy_bridge::core::start_run(&self.store, o).expect("start_run");
+        agy_bridge::core::wait_run(&self.store, &l.run_id, std::time::Duration::from_secs(60)).unwrap()
     }
 }
 

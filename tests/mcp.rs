@@ -1,7 +1,7 @@
 //! MCP server tests: framing, protocol errors, tool schemas and a full run through the stdio server.
 
 mod common;
-use claude_agy::json::Value;
+use agy_bridge::json::Value;
 use common::Env;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -18,7 +18,7 @@ struct Mcp {
 
 impl Mcp {
     fn start(e: &Env) -> Mcp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_claude-agy"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agy-bridge"))
             .args(["mcp", "--home"])
             .arg(&e.store.cfg.home)
             .arg("--agy")
@@ -96,7 +96,7 @@ fn initialize_negotiates_the_protocol_version() {
     let res = r.get("result").unwrap();
     assert_eq!(res.str_of("protocolVersion"), Some("2025-03-26"));
     assert!(res.path(&["capabilities", "tools"]).is_some());
-    assert_eq!(res.path(&["serverInfo", "name"]).and_then(|v| v.as_str()), Some("claude-agy"));
+    assert_eq!(res.path(&["serverInfo", "name"]).and_then(|v| v.as_str()), Some("agy-bridge"));
     assert!(res.str_of("instructions").unwrap().contains("UNTRUSTED"));
     let r = m.call("initialize", Value::obj().with("protocolVersion", "1999-01-01"));
     assert_eq!(r.path(&["result", "protocolVersion"]).and_then(|v| v.as_str()), Some("2025-06-18"));

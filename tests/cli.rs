@@ -5,7 +5,7 @@ use common::Env;
 use std::process::{Command, Output};
 
 fn cli(e: &Env, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_claude-agy"))
+    Command::new(env!("CARGO_BIN_EXE_agy-bridge"))
         .args(args)
         .arg("--home")
         .arg(&e.store.cfg.home)
@@ -28,7 +28,7 @@ fn err(o: &Output) -> String {
 #[test]
 fn help_and_unknown_command() {
     let e = Env::new();
-    let o = Command::new(env!("CARGO_BIN_EXE_claude-agy")).arg("help").output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_agy-bridge")).arg("help").output().unwrap();
     assert!(out(&o).contains("USAGE") && o.status.success());
     let o = cli(&e, &["frobnicate"]);
     assert_eq!(o.status.code(), Some(2));
@@ -48,7 +48,7 @@ fn run_list_show_cycle_with_exit_codes() {
     let o = cli(&e, &["show", &id, "--out"]);
     assert!(out(&o).contains("# Report") && out(&o).contains("src/a.rs:1"));
     let o = cli(&e, &["show", &id, "--json"]);
-    let v = claude_agy::json::Value::parse(&out(&o)).unwrap();
+    let v = agy_bridge::json::Value::parse(&out(&o)).unwrap();
     assert_eq!(v.str_of("task_id"), Some("T-7"));
     assert_eq!(v.path(&["check", "passed"]).and_then(|c| c.as_bool()), Some(true));
 
@@ -75,7 +75,7 @@ fn no_wait_prints_the_id_then_wait_and_follow() {
     let o = cli(&e, &["follow", &id, "--prompt", "more", "--quiet"]);
     assert_eq!(o.status.code(), Some(0), "{} {}", out(&o), err(&o));
     let o = cli(&e, &["list", "--json"]);
-    let v = claude_agy::json::Value::parse(&out(&o)).unwrap();
+    let v = agy_bridge::json::Value::parse(&out(&o)).unwrap();
     assert_eq!(v.as_arr().unwrap().len(), 2);
 }
 
@@ -85,7 +85,7 @@ fn usage_prompt_file_and_budget_flags() {
     let o = cli(&e, &["usage"]);
     assert!(out(&o).contains("Gemini Models") && out(&o).contains("35%"));
     let o = cli(&e, &["usage", "--json"]);
-    assert!(claude_agy::json::Value::parse(&out(&o)).is_ok());
+    assert!(agy_bridge::json::Value::parse(&out(&o)).is_ok());
     std::fs::write(e.root.join("p.txt"), "from a file").unwrap();
     let o = cli(&e, &["run", "--prompt-file", e.root.join("p.txt").to_str().unwrap(), "--quiet"]);
     assert_eq!(o.status.code(), Some(0));

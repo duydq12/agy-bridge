@@ -10,7 +10,7 @@ with no questions asked and no human approving each step. You give the task, agy
 
 ## Steps
 
-1. `agy_usage` if unsure about quota. Runs refuse to start below 15 % weekly left, or when the box is not ready (tell the human to run `claude-agy box login`).
+1. `agy_usage` if unsure about quota. Runs refuse to start below 15 % weekly left, or when the box is not ready (tell the human to run `agy-bridge box login`).
 2. `agy_run` with a task that stands on its own. State the goal, the files that matter, the acceptance test (the command that must pass) and what must NOT change.
    - The checkout is `HEAD`: commit or `--diff`-pass what agy needs; uncommitted work is not included.
    - `task_id`: your own id. `check`: `builtin:cited-lines` if the report must cite lines.

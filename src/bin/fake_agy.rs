@@ -1,4 +1,4 @@
-//! Fake `agy` for tests: speaks the ACP subset claude-agy uses, never touches the network or any quota.
+//! Fake `agy` for tests: speaks the ACP subset agy-bridge uses, never touches the network or any quota.
 //!
 //! Usage: fake_agy --state DIR (usage | login --status | acp | conversations ...)
 //!
@@ -16,7 +16,7 @@
 //! State files in DIR: usage.txt (gemini_weekly/gemini_five), signed_out (presence = not signed in), decisions.log, models.log,
 //! prompts/N.txt, sessions/ID, args.log.
 
-use claude_agy::json::Value;
+use agy_bridge::json::Value;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};

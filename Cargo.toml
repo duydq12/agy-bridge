@@ -1,5 +1,5 @@
 [package]
-name = "claude-agy"
+name = "agy-bridge"
 version = "0.1.0"
 edition = "2021"
 description = "Delegate coding tasks from Claude Code to Antigravity (agy, Gemini 4) inside a bubblewrap box: patch, receipt, quota guard, MCP server. std only."
@@ -12,11 +12,11 @@ keywords = ["antigravity", "agy", "gemini", "mcp", "claude-code"]
 [dependencies]
 
 [lib]
-name = "claude_agy"
+name = "agy_bridge"
 path = "src/lib.rs"
 
 [[bin]]
-name = "claude-agy"
+name = "agy-bridge"
 path = "src/main.rs"
 
 [[bin]]
