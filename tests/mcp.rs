@@ -1,0 +1,258 @@
+//! MCP server tests: framing, protocol errors, tool schemas and a full run through the stdio server.
+
+mod common;
+use claude_agy::json::Value;
+use common::Env;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::thread;
+use std::time::Duration;
+
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<String>,
+    next: i64,
+}
+
+impl Mcp {
+    fn start(e: &Env) -> Mcp {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_claude-agy"))
+            .args(["mcp", "--home"])
+            .arg(&e.store.cfg.home)
+            .arg("--agy")
+            .arg(&e.shim)
+            .current_dir(&e.repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = channel();
+        thread::spawn(move || {
+            for l in BufReader::new(out).lines().flatten() {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+        Mcp { child, stdin, rx, next: 0 }
+    }
+
+    fn raw(&mut self, line: &str) {
+        writeln!(self.stdin, "{}", line).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn read(&mut self, secs: u64) -> Option<Value> {
+        self.rx.recv_timeout(Duration::from_secs(secs)).ok().map(|l| Value::parse(&l).expect("server emitted invalid JSON"))
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> i64 {
+        self.next += 1;
+        let m = Value::obj().with("jsonrpc", "2.0").with("id", self.next).with("method", method).with("params", params);
+        self.raw(&m.to_json());
+        self.next
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params);
+        let r = self.read(60).expect("no response");
+        assert_eq!(r.i64_of("id"), Some(id));
+        assert_eq!(r.str_of("jsonrpc"), Some("2.0"));
+        r
+    }
+
+    fn tool(&mut self, name: &str, args: Value) -> (String, bool) {
+        let r = self.call("tools/call", Value::obj().with("name", name).with("arguments", args));
+        let res = r.get("result").unwrap_or_else(|| panic!("no result: {}", r.to_json())).clone();
+        let text = res.get("content").and_then(|c| c.as_arr()).unwrap()[0].str_of("text").unwrap().to_string();
+        (text, res.bool_of("isError").unwrap())
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn args(prompt: &str) -> Value {
+    Value::obj().with("prompt", prompt).with("model", "hydrogen-high").with("timeout_s", 60i64)
+}
+
+#[test]
+fn initialize_negotiates_the_protocol_version() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let r = m.call("initialize", Value::obj().with("protocolVersion", "2025-03-26").with("capabilities", Value::obj()).with("clientInfo", Value::obj().with("name", "t").with("version", "1")));
+    let res = r.get("result").unwrap();
+    assert_eq!(res.str_of("protocolVersion"), Some("2025-03-26"));
+    assert!(res.path(&["capabilities", "tools"]).is_some());
+    assert_eq!(res.path(&["serverInfo", "name"]).and_then(|v| v.as_str()), Some("claude-agy"));
+    assert!(res.str_of("instructions").unwrap().contains("UNTRUSTED"));
+    let r = m.call("initialize", Value::obj().with("protocolVersion", "1999-01-01"));
+    assert_eq!(r.path(&["result", "protocolVersion"]).and_then(|v| v.as_str()), Some("2025-06-18"));
+}
+
+#[test]
+fn notifications_get_no_reply_and_ping_works() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    m.raw(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    m.raw(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#);
+    let r = m.call("ping", Value::obj());
+    assert_eq!(r.get("result"), Some(&Value::obj()));
+    assert!(m.read(1).is_none(), "nothing else may be emitted");
+}
+
+#[test]
+fn protocol_errors() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    m.raw("{not json");
+    let r = m.read(10).unwrap();
+    assert_eq!(r.path(&["error", "code"]).and_then(|v| v.as_i64()), Some(-32700));
+    assert_eq!(r.get("id"), Some(&Value::Null));
+    m.raw("[1,2]");
+    assert_eq!(m.read(10).unwrap().path(&["error", "code"]).and_then(|v| v.as_i64()), Some(-32600));
+    let r = m.call("resources/list", Value::obj());
+    assert_eq!(r.path(&["error", "code"]).and_then(|v| v.as_i64()), Some(-32601));
+    let r = m.call("tools/call", Value::obj().with("name", "rm_rf"));
+    assert_eq!(r.path(&["error", "code"]).and_then(|v| v.as_i64()), Some(-32602));
+    // blank lines are ignored
+    m.raw("");
+    let r = m.call("ping", Value::obj());
+    assert!(r.get("result").is_some());
+}
+
+#[test]
+fn tools_list_has_schemas() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let r = m.call("tools/list", Value::obj());
+    let tools = r.path(&["result", "tools"]).and_then(|t| t.as_arr()).unwrap().clone();
+    let names: Vec<&str> = tools.iter().map(|t| t.str_of("name").unwrap()).collect();
+    for want in ["agy_run", "agy_wait", "agy_result", "agy_list", "agy_cancel", "agy_follow", "agy_council", "agy_usage"] {
+        assert!(names.contains(&want), "missing {}", want);
+    }
+    for t in &tools {
+        assert!(t.str_of("description").unwrap().len() > 20);
+        assert_eq!(t.path(&["inputSchema", "type"]).and_then(|v| v.as_str()), Some("object"));
+        assert!(t.path(&["inputSchema", "required"]).and_then(|v| v.as_arr()).is_some());
+    }
+    // the human-only escapes are not offered to the model
+    let run = tools.iter().find(|t| t.str_of("name") == Some("agy_run")).unwrap();
+    let props = run.path(&["inputSchema", "properties"]).unwrap().to_json();
+    assert!(!props.contains("allow_spend") && !props.contains("allow_hits") && !props.contains("min_weekly"));
+}
+
+#[test]
+fn full_review_through_the_server() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let (usage, err) = m.tool("agy_usage", Value::obj());
+    assert!(!err && usage.contains("Gemini Models: weekly 35% left"), "{}", usage);
+
+    let mut a = args("Review src/a.rs\nFAKE: cite=src/a.rs:2 cost=1");
+    a.set("task_id", "T-1");
+    a.set("check", "builtin:cited-lines");
+    let (started, err) = m.tool("agy_run", a);
+    assert!(!err, "{}", started);
+    let id = started.split_whitespace().nth(2).unwrap().to_string();
+    assert!(started.contains("agy_wait"));
+
+    let (status, err) = m.tool("agy_wait", Value::obj().with("id", id.as_str()).with("timeout_s", 60i64));
+    assert!(!err);
+    assert!(status.contains("[done]") && status.contains("verified=yes") && status.contains("spent=1%") && status.contains("task=T-1"), "{}", status);
+
+    let (r1, err) = m.tool("agy_result", Value::obj().with("id", id.as_str()));
+    assert!(!err);
+    assert!(r1.contains("UNTRUSTED OUTPUT") && r1.contains("src/a.rs:2") && r1.contains(&format!("{}/runs/{}/out.md", e.store.cfg.home.display(), id)));
+    let (r2, _) = m.tool("agy_result", Value::obj().with("id", id.as_str()).with("max_chars", 200i64));
+    let nonce = |t: &str| t.split("<<<AGY-UNTRUSTED ").nth(1).unwrap().split(">>>").next().unwrap().to_string();
+    assert_ne!(nonce(&r1), nonce(&r2));
+    assert!(r1.len() < 2000, "replies stay short");
+
+    let (list, _) = m.tool("agy_list", Value::obj().with("task_id", "T-1"));
+    assert!(list.contains(&id));
+    let (none, _) = m.tool("agy_list", Value::obj().with("task_id", "nope"));
+    assert_eq!(none, "no runs");
+
+    // follow in the same session
+    let (f, err) = m.tool("agy_follow", Value::obj().with("id", id.as_str()).with("prompt", "and the second file?\nFAKE: cite=src/b.rs:1"));
+    assert!(!err, "{}", f);
+    let fid = f.split_whitespace().nth(3).unwrap().to_string();
+    let (st, _) = m.tool("agy_wait", Value::obj().with("id", fid.as_str()).with("timeout_s", 60i64));
+    assert!(st.contains("[done]"), "{}", st);
+}
+
+#[test]
+fn refusals_are_tool_errors_not_protocol_errors() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    e.set_usage(5, 5);
+    let (t, err) = m.tool("agy_run", args("hi"));
+    assert!(err && t.contains("refusing to start"), "{}", t);
+    e.set_usage(35, 87);
+    let (t, err) = m.tool("agy_run", args("mail jane.doe@corp.io"));
+    assert!(err && t.contains("email"), "{}", t);
+    let mut a = args("x");
+    a.set("check", "rm -rf /");
+    let (t, err) = m.tool("agy_run", a);
+    assert!(err && t.contains("not allowed over MCP"), "{}", t);
+    let mut a = args("x");
+    a.set("models", vec![Value::from("hydrogen-high"), Value::from("neon-high"), Value::from("carbon-high")]);
+    let (t, err) = m.tool("agy_council", a);
+    assert!(err && t.contains("estimated council cost"), "{}", t);
+    let mut a = args("x");
+    a.set("budget_pct", 50i64); // a caller cannot raise the budget above 5
+    a.set("model", "hydrogen-xhigh");
+    a.set("inputs", vec![Value::from("/etc/hostname")]);
+    let (t, err) = m.tool("agy_run", a);
+    assert!(err && t.contains("outside the repository"), "{}", t);
+    let (t, err) = m.tool("agy_wait", Value::obj().with("id", "../../etc"));
+    assert!(err && t.contains("invalid run id"), "{}", t);
+    let (t, err) = m.tool("agy_result", Value::obj().with("id", "20260101-000000-zzzz"));
+    assert!(err && t.contains("not found"), "{}", t);
+    let (t, err) = m.tool("agy_run", Value::obj());
+    assert!(err && t.contains("missing prompt"), "{}", t);
+}
+
+#[test]
+fn council_through_the_server() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let mut a = args("compare\nFAKE: cite=src/a.rs:1");
+    a.set("models", vec![Value::from("hydrogen-high"), Value::from("neon-high")]);
+    let (t, err) = m.tool("agy_council", a);
+    assert!(!err, "{}", t);
+    let cid = t.split_whitespace().nth(2).unwrap().to_string();
+    assert!(cid.starts_with("c-"));
+    let (w, _) = m.tool("agy_wait", Value::obj().with("id", cid.as_str()).with("timeout_s", 60i64));
+    assert_eq!(w.matches("[done]").count(), 2, "{}", w);
+    let (r, err) = m.tool("agy_result", Value::obj().with("id", cid.as_str()));
+    assert!(!err && r.contains("side-by-side file") && r.contains(".md"), "{}", r);
+}
+
+#[test]
+fn a_blocking_wait_does_not_block_other_requests() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let (started, _) = m.tool("agy_run", args("FAKE: sleep=30"));
+    let id = started.split_whitespace().nth(2).unwrap().to_string();
+    let wait_id = m.send("tools/call", Value::obj().with("name", "agy_wait").with("arguments", Value::obj().with("id", id.as_str()).with("timeout_s", 3i64)));
+    let ping_id = m.send("ping", Value::obj());
+    let first = m.read(2).expect("ping must be answered while agy_wait blocks");
+    assert_eq!(first.i64_of("id"), Some(ping_id));
+    let second = m.read(10).unwrap();
+    assert_eq!(second.i64_of("id"), Some(wait_id));
+    let (t, _) = m.tool("agy_cancel", Value::obj().with("id", id.as_str()));
+    assert!(t.contains("cancel"));
+    let (st, _) = m.tool("agy_wait", Value::obj().with("id", id.as_str()).with("timeout_s", 30i64));
+    assert!(st.contains("[cancelled]"), "{}", st);
+}

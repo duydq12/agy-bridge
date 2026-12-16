@@ -1,0 +1,445 @@
+//! End-to-end tests of the core against a fake agy: no quota, no network.
+
+mod common;
+use claude_agy::core::{self, RunOptions};
+use claude_agy::store;
+use common::Env;
+use std::fs;
+use std::time::{Duration, Instant};
+
+fn st(m: &claude_agy::json::Value) -> String {
+    m.str_of("status").unwrap_or("?").to_string()
+}
+
+#[test]
+fn happy_path_records_everything() {
+    let e = Env::new();
+    e.set_usage(35, 87);
+    let mut o = e.opts("Review src/a.rs.\nFAKE: cost=1 tokens=4321 cite=src/a.rs:2");
+    o.task_id = "T-536".into();
+    o.check = Some("builtin:cited-lines".into());
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "done", "{}", m.pretty());
+    assert_eq!(m.str_of("task_id"), Some("T-536"));
+    assert_eq!(m.str_of("model"), Some("gemini-4-hydrogen-high"));
+    assert_eq!(m.i64_of("tool_calls"), Some(3));
+    assert_eq!(m.path(&["permissions", "allowed"]).and_then(|v| v.as_i64()), Some(3));
+    assert_eq!(m.path(&["permissions", "rejected"]).and_then(|v| v.as_i64()), Some(0));
+    assert_eq!(m.path(&["tokens", "context_max"]).and_then(|v| v.as_i64()), Some(4321));
+    assert_eq!(m.path(&["tokens", "total"]).and_then(|v| v.as_i64()), Some(4421));
+    assert!(m.str_of("session_id").unwrap().starts_with("fake-"));
+    assert_eq!(m.i64_of("weekly_spent_pct"), Some(1), "usage before 35, after 34");
+    assert_eq!(m.bool_of("verified"), Some(true));
+    assert_eq!(m.path(&["check", "passed"]).and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(m.str_of("out_source"), Some("file"));
+    let out = fs::read_to_string(m.str_of("out_path").unwrap()).unwrap();
+    assert!(out.contains("src/a.rs:2"));
+    // the store layout
+    let dir = e.store.run_dir(m.str_of("run_id").unwrap()).unwrap();
+    for f in ["request.json", "prompt.md", "log.ndjson", "meta.json", "out.md"] {
+        assert!(dir.join(f).exists(), "{} missing", f);
+    }
+    let log = fs::read_to_string(dir.join("log.ndjson")).unwrap();
+    assert!(log.contains("\"decision\":\"allow\"") && log.contains("\"used\":4321"));
+    // the model was set
+    assert_eq!(fs::read_to_string(e.state.join("models.log")).unwrap().trim(), "gemini-4-hydrogen-high");
+    // the worktree is HEAD of the repo and has no .git
+    let wt = dir.join("wt");
+    assert!(wt.join("src/a.rs").exists() && !wt.join(".git").exists());
+    // the prompt carries the rules and the out file name
+    let prompt = fs::read_to_string(dir.join("prompt.md")).unwrap();
+    assert!(prompt.contains("`agy_out.md`") && prompt.contains("read-only"));
+}
+
+#[test]
+fn check_failure_is_recorded_not_fatal() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: cite=src/a.rs:99");
+    o.check = Some("builtin:cited-lines".into());
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "done");
+    assert_eq!(m.bool_of("verified"), Some(false));
+    assert!(m.path(&["check", "output"]).and_then(|v| v.as_str()).unwrap().contains("beyond end of file"));
+}
+
+#[test]
+fn custom_check_command_sees_the_worktree_and_out() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: cite=src/b.rs:1");
+    o.check = Some("test -f src/b.rs && grep -q 'src/b.rs:1' \"$AGY_OUT\"".into());
+    let m = e.run_to_end(&o);
+    assert_eq!(m.bool_of("verified"), Some(true), "{}", m.pretty());
+}
+
+#[test]
+fn rejected_command_ends_the_turn_and_is_reported() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: bad=1"));
+    assert_eq!(st(&m), "failed");
+    assert_eq!(m.path(&["permissions", "rejected"]).and_then(|v| v.as_i64()), Some(1));
+    assert!(m.str_of("error").unwrap().contains("without producing output"));
+    assert!(m.get("warnings").and_then(|w| w.as_arr()).unwrap().iter().any(|w| w.as_str().unwrap().contains("rejected")));
+    assert!(e.decisions().iter().any(|d| d.starts_with("execute reject") && d.contains("/etc/passwd")));
+}
+
+#[test]
+fn editing_another_file_is_rejected_and_the_file_is_untouched() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: edit_other=1"));
+    assert_eq!(st(&m), "done");
+    assert!(e.decisions().iter().any(|d| d.starts_with("edit reject") && d.contains("src/a.rs")));
+    assert!(e.decisions().iter().any(|d| d.starts_with("edit allow") && d.contains("agy_out.md")));
+    let a = fs::read_to_string(e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("wt/src/a.rs")).unwrap();
+    assert_eq!(a, "fn a() {}\nfn b() {}\n");
+}
+
+#[test]
+fn quota_guard_refuses_and_creates_nothing() {
+    let e = Env::new();
+    e.set_usage(10, 87);
+    let err = core::start_run(&e.store, &e.opts("hi")).unwrap_err();
+    assert!(err.contains("weekly") && err.contains("refusing"), "{}", err);
+    e.set_usage(35, 5);
+    let err = core::start_run(&e.store, &e.opts("hi")).unwrap_err();
+    assert!(err.contains("five-hour"), "{}", err);
+    assert!(e.store.list().is_empty());
+    // a lower threshold lets it through
+    e.set_usage(10, 87);
+    let mut o = e.opts("hi");
+    o.min_weekly = 5;
+    assert_eq!(st(&e.run_to_end(&o)), "done");
+}
+
+#[test]
+fn quota_unreadable_is_refused() {
+    let e = Env::new();
+    let mut o = e.opts("hi");
+    o.model = "claude-opus-5-5-high".into(); // other group exists in the fake, so use a missing binary instead
+    let mut store = e.store.clone();
+    store.cfg.agy_bin = "/nonexistent/agy".into();
+    assert!(core::start_run(&store, &o).unwrap_err().contains("cannot run"));
+}
+
+#[test]
+fn expensive_jobs_need_a_human() {
+    let e = Env::new();
+    let mut o = e.opts("hi");
+    o.model = "hydrogen-xhigh".into();
+    o.budget_pct = 3.0; // an xhigh run is estimated at 4 % of the weekly quota
+    let err = core::start_run(&e.store, &o).unwrap_err();
+    assert!(err.contains("estimated") && err.contains("--allow-spend"), "{}", err);
+    o.allow_spend = true;
+    assert_eq!(st(&e.run_to_end(&o)), "done");
+}
+
+#[test]
+fn oversized_input_secrets_and_bad_names_are_refused() {
+    let e = Env::new();
+    assert!(core::start_run(&e.store, &e.opts("   ")).unwrap_err().contains("empty"));
+    let big = "x".repeat(70 * 1024);
+    assert!(core::start_run(&e.store, &e.opts(&big)).unwrap_err().contains("KB"));
+    let err = core::start_run(&e.store, &e.opts("mail jane.doe@corp.io about it")).unwrap_err();
+    assert!(err.contains("email at prompt:1") && !err.contains("jane"), "{}", err);
+    let mut o = e.opts("photo at 10.762622, 106.660172");
+    assert!(core::start_run(&e.store, &o).unwrap_err().contains("gps"));
+    o.allow_hits = true;
+    assert_eq!(st(&e.run_to_end(&o)), "done");
+    let mut o = e.opts("ok");
+    o.out_name = Some("../x".into());
+    assert!(core::start_run(&e.store, &o).unwrap_err().contains("invalid out name"));
+    let mut o = e.opts("ok");
+    o.model = "bad model".into();
+    assert!(core::start_run(&e.store, &o).unwrap_err().contains("invalid model"));
+    // denylist file
+    fs::create_dir_all(&e.store.cfg.home).unwrap();
+    fs::write(e.store.denylist_path(), "# names\nNguyen Van A\n").unwrap();
+    assert!(core::start_run(&e.store, &e.opts("ask nguyen van a")).unwrap_err().contains("denylist"));
+}
+
+#[test]
+fn input_files_and_diff_land_in_the_checkout() {
+    let e = Env::new();
+    fs::write(e.repo.join("src/a.rs"), "fn a() {}\nfn changed() {}\n").unwrap();
+    let mut o = e.opts("review the diff");
+    o.diff = Some("HEAD".into());
+    o.inputs = vec![e.repo.join("src/b.rs")];
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "done");
+    let wt = e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("wt/_agy_inputs");
+    assert!(fs::read_to_string(wt.join("diff.patch")).unwrap().contains("fn changed()"));
+    assert!(wt.join("b.rs").exists());
+    let prompt = fs::read_to_string(e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("prompt.md")).unwrap();
+    assert!(prompt.contains("_agy_inputs/") && prompt.contains("diff.patch"));
+    // an unchanged tree has an empty diff
+    git(&e);
+    fn git(e: &Env) {
+        common::git(&e.repo, &["checkout", "-q", "--", "."]);
+    }
+    let mut o = e.opts("x");
+    o.diff = Some("HEAD".into());
+    assert!(core::start_run(&e.store, &o).unwrap_err().contains("empty"));
+}
+
+#[test]
+fn mcp_restrictions_apply() {
+    let e = Env::new();
+    let outside = e.root.join("outside.txt");
+    fs::write(&outside, "data").unwrap();
+    let mut o = e.opts("x");
+    o.from_mcp = true;
+    o.inputs = vec![outside.clone()];
+    assert!(core::start_run(&e.store, &o).unwrap_err().contains("outside the repository"));
+    let mut o = e.opts("x");
+    o.from_mcp = true;
+    o.check = Some("rm -rf /".into());
+    assert!(core::start_run(&e.store, &o).unwrap_err().contains("not allowed over MCP"));
+    // not for the CLI
+    let mut o = e.opts("x");
+    o.inputs = vec![outside];
+    assert_eq!(st(&e.run_to_end(&o)), "done");
+}
+
+#[test]
+fn max_tokens_cancels_the_run() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: tokens=900000 sleep=30");
+    o.max_tokens = 500_000;
+    let t0 = Instant::now();
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "over_tokens", "{}", m.pretty());
+    assert!(t0.elapsed() < Duration::from_secs(20));
+    assert_eq!(m.str_of("cancel_reason"), Some("over_tokens"));
+}
+
+#[test]
+fn wall_time_cap() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: sleep=30");
+    o.timeout_s = 1;
+    let t0 = Instant::now();
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "timeout", "{}", m.pretty());
+    assert!(t0.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn agy_that_ignores_cancel_is_killed_after_the_grace_period() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: hang=1");
+    o.timeout_s = 1;
+    o.grace_s = 1;
+    let t0 = Instant::now();
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "timeout", "{}", m.pretty());
+    assert!(t0.elapsed() < Duration::from_secs(15));
+    assert_eq!(m.str_of("stop_reason"), Some("aborted"));
+    // no fake_agy process of this test may survive
+    let dir = e.store.run_dir(m.str_of("run_id").unwrap()).unwrap();
+    let ps = std::process::Command::new("pgrep").args(["-f", &dir.to_string_lossy()]).output().unwrap();
+    assert!(String::from_utf8_lossy(&ps.stdout).trim().is_empty(), "leftover process: {}", String::from_utf8_lossy(&ps.stdout));
+}
+
+#[test]
+fn agy_dying_mid_turn_fails_the_run() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: die=1"));
+    assert_eq!(st(&m), "failed");
+    assert!(m.str_of("error").unwrap().contains("agy exited"), "{}", m.pretty());
+}
+
+#[test]
+fn cancel_a_running_run() {
+    let e = Env::new();
+    let l = core::start_run(&e.store, &e.opts("FAKE: sleep=30")).unwrap();
+    let t0 = Instant::now();
+    while st(&core::get_run(&e.store, &l.run_id).unwrap()) != "running" {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(core::cancel_run(&e.store, &l.run_id).unwrap().contains("cancel requested"));
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "cancelled", "{}", m.pretty());
+    assert!(core::cancel_run(&e.store, &l.run_id).unwrap().contains("already finished"));
+}
+
+#[test]
+fn quota_budget_cancels_when_the_weekly_quota_drops() {
+    let e = Env::new();
+    e.set_usage(35, 87);
+    let mut o = e.opts("FAKE: sleep=30");
+    o.poll_s = 1;
+    o.budget_pct = 5.0;
+    let l = core::start_run(&e.store, &o).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    e.set_usage(28, 80); // 7 points gone while the run is working
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "over_budget", "{}", m.pretty());
+    assert_eq!(m.i64_of("weekly_spent_pct"), Some(7));
+}
+
+#[test]
+fn unknown_model_fails_instead_of_running_the_default() {
+    let e = Env::new();
+    let mut o = e.opts("hi");
+    o.model = "bogus-high".into();
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "failed");
+    assert!(m.str_of("error").unwrap().contains("set_model"), "{}", m.pretty());
+    assert!(e.decisions().is_empty(), "no tool call may happen before the model is set");
+}
+
+#[test]
+fn chat_reply_is_the_fallback_output() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: reply_only=1"));
+    assert_eq!(st(&m), "done");
+    assert_eq!(m.str_of("out_source"), Some("reply"));
+    assert!(m.get("warnings").and_then(|w| w.as_arr()).unwrap().iter().any(|w| w.as_str().unwrap().contains("chat reply")));
+}
+
+#[test]
+fn follow_continues_the_same_session_and_survives_gc() {
+    let e = Env::new();
+    let first = e.run_to_end(&e.opts("FAKE: cite=src/a.rs:1"));
+    assert_eq!(st(&first), "done");
+    let sid = first.str_of("session_id").unwrap().to_string();
+    let id1 = first.str_of("run_id").unwrap().to_string();
+
+    let base = RunOptions { poll_s: 0, grace_s: 5, timeout_s: 60, ..Default::default() };
+    let l = core::start_follow(&e.store, &id1, "second question\nFAKE: cite=src/b.rs:1", &base).unwrap();
+    let second = core::wait_run(&e.store, &l.run_id, Duration::from_secs(60)).unwrap();
+    assert_eq!(st(&second), "done", "{}", second.pretty());
+    assert_eq!(second.str_of("session_id"), Some(sid.as_str()));
+    assert_eq!(second.str_of("kind"), Some("follow"));
+    assert_eq!(second.str_of("parent"), Some(id1.as_str()));
+    assert_eq!(second.str_of("model"), Some("gemini-4-hydrogen-high"), "model inherited from the parent");
+    assert_ne!(second.str_of("out_path"), first.str_of("out_path"));
+    assert!(fs::read_to_string(second.str_of("out_path").unwrap()).unwrap().contains("src/b.rs:1"));
+    // replayed history from session/load is ignored: no bogus 999M context, no replay text in reply
+    assert!(second.path(&["tokens", "context_max"]).and_then(|v| v.as_i64()).unwrap() < 10_000);
+    assert!(!fs::read_to_string(e.store.run_dir(&l.run_id).unwrap().join("reply.md")).unwrap().contains("REPLAYED"));
+
+    // gc removes the worktree; follow rebuilds it from the recorded commit
+    let (n, _) = core::gc(&e.store, 0.0, false).unwrap();
+    assert_eq!(n, 1, "the follow run shares the parent's worktree");
+    assert!(!e.store.run_dir(&id1).unwrap().join("wt").exists());
+    common::git(&e.repo, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    let l3 = core::start_follow(&e.store, &second.str_of("run_id").unwrap().to_string(), "third", &base).unwrap();
+    let third = core::wait_run(&e.store, &l3.run_id, Duration::from_secs(60)).unwrap();
+    assert_eq!(st(&third), "done", "{}", third.pretty());
+    assert_eq!(third.str_of("commit"), first.str_of("commit"));
+}
+
+#[test]
+fn follow_is_refused_for_unknown_or_unfinished_runs() {
+    let e = Env::new();
+    let base = RunOptions { poll_s: 0, ..Default::default() };
+    assert!(core::start_follow(&e.store, "nope", "x", &base).unwrap_err().contains("not found"));
+    let l = core::start_run(&e.store, &e.opts("FAKE: sleep=30")).unwrap();
+    let err = core::start_follow(&e.store, &l.run_id, "x", &base).unwrap_err();
+    assert!(err.contains("wait for it"), "{}", err);
+    core::cancel_run(&e.store, &l.run_id).unwrap();
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert!(store::is_terminal(m.str_of("status").unwrap()));
+}
+
+#[test]
+fn list_filters_by_task_and_orders_newest_first() {
+    let e = Env::new();
+    let mut a = e.opts("one");
+    a.task_id = "T-1".into();
+    let mut b = e.opts("two");
+    b.task_id = "T-2".into();
+    let ma = e.run_to_end(&a);
+    std::thread::sleep(Duration::from_millis(1100));
+    let mb = e.run_to_end(&b);
+    let all = core::list_runs(&e.store, None, 10);
+    assert_eq!(all[0].str_of("run_id"), mb.str_of("run_id"));
+    assert_eq!(all.len(), 2);
+    let t1 = core::list_runs(&e.store, Some("T-1"), 10);
+    assert_eq!(t1.len(), 1);
+    assert_eq!(t1[0].str_of("run_id"), ma.str_of("run_id"));
+    assert!(core::summary(&ma).contains("task=T-1"));
+}
+
+#[test]
+fn gc_removes_whole_runs_but_never_active_ones() {
+    let e = Env::new();
+    let done = e.run_to_end(&e.opts("one"));
+    let active = core::start_run(&e.store, &e.opts("FAKE: sleep=20")).unwrap();
+    let before: Vec<String> = e.store.list().iter().map(|m| format!("{} {} err={:?} pid={:?}", m.str_of("run_id").unwrap_or("?"), st(m), m.str_of("error"), m.get("worker_pid"))).collect();
+    let (n, _) = core::gc(&e.store, 0.0, true).unwrap();
+    assert_eq!(n, 1, "runs before gc: {:?}; now {}", before, claude_agy::util::now_secs());
+    assert!(e.store.read_meta(done.str_of("run_id").unwrap()).is_err());
+    assert!(e.store.read_meta(&active.run_id).is_ok());
+    core::cancel_run(&e.store, &active.run_id).unwrap();
+    let m = core::wait_run(&e.store, &active.run_id, Duration::from_secs(30)).unwrap();
+    assert!(store::is_terminal(m.str_of("status").unwrap()));
+}
+
+#[test]
+fn council_runs_models_side_by_side() {
+    let e = Env::new();
+    let mut o = e.opts("compare\nFAKE: cite=src/a.rs:1");
+    o.task_id = "T-9".into();
+    o.check = Some("builtin:cited-lines".into());
+    let cid = core::start_council(&e.store, &o, &["hydrogen-high".into(), "neon-high".into()]).unwrap();
+    let runs = core::wait_council(&e.store, &cid, Duration::from_secs(60)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|m| st(m) == "done"), "{:?}", runs.iter().map(st).collect::<Vec<_>>());
+    assert_eq!(runs[0].str_of("council"), Some(cid.as_str()));
+    let (md, path) = core::render_council(&e.store, &cid).unwrap();
+    assert!(path.exists());
+    assert!(md.contains("gemini-4-hydrogen-high") && md.contains("gemini-4-neon-high"));
+    assert!(md.contains("| src/a.rs:1 | x | x |"), "both models cite it:\n{}", md);
+    assert!(md.contains("UNTRUSTED"));
+    let models = fs::read_to_string(e.state.join("models.log")).unwrap();
+    assert!(models.contains("hydrogen-high") && models.contains("neon-high"));
+    assert!(core::council_summary(&e.store, &cid).unwrap().contains("side-by-side file"));
+}
+
+#[test]
+fn council_budget_is_for_the_whole_council() {
+    let e = Env::new();
+    let o = e.opts("x");
+    let three = ["hydrogen-high".to_string(), "neon-high".to_string(), "carbon-high".to_string()];
+    let err = core::start_council(&e.store, &o, &three).unwrap_err();
+    assert!(err.contains("estimated council cost 6.0%"), "{}", err);
+    assert!(core::start_council(&e.store, &o, &["neon-high".into()]).is_err());
+    assert!(core::start_council(&e.store, &o, &["neon-high".into(), "neon-high".into()]).is_err());
+    assert!(e.store.list().is_empty(), "nothing may start when the council is refused");
+}
+
+#[test]
+fn result_text_is_fenced_untrusted_and_truncated() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: cite=src/a.rs:1"));
+    let t1 = core::result_text(&m, 30);
+    let t2 = core::result_text(&m, 30);
+    assert!(t1.contains("UNTRUSTED") && t1.contains("truncated to 30"));
+    assert!(t1.contains(m.str_of("out_path").unwrap()));
+    let nonce = |t: &str| t.split("<<<AGY-UNTRUSTED ").nth(1).unwrap().split(">>>").next().unwrap().to_string();
+    assert_ne!(nonce(&t1), nonce(&t2));
+}
+
+#[test]
+fn dead_worker_is_reported_failed() {
+    let e = Env::new();
+    let l = core::start_run(&e.store, &e.opts("FAKE: sleep=30")).unwrap();
+    let t0 = Instant::now();
+    let pid = loop {
+        let m = core::get_run(&e.store, &l.run_id).unwrap();
+        if st(&m) == "running" {
+            break m.i64_of("worker_pid").unwrap();
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // kill the whole worker abruptly
+    std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let m = core::get_run(&e.store, &l.run_id).unwrap();
+    assert_eq!(st(&m), "failed");
+    assert_eq!(m.str_of("error"), Some("worker process died"));
+}
