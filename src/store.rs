@@ -102,6 +102,23 @@ pub fn is_terminal(status: &str) -> bool {
     TERMINAL.contains(&status)
 }
 
+/// Create `DONE` atomically and only once: the content is written to a temp file, which is then hard-linked
+/// to the final name (fails when DONE already exists), so a reader never sees an empty or half-written file.
+fn write_done(dir: &Path, id: &str, status: &str) -> std::io::Result<()> {
+    let done = dir.join("DONE");
+    if done.exists() {
+        return Ok(());
+    }
+    let tmp = dir.join(format!(".DONE.{}", util::random_hex(4)));
+    fs::write(&tmp, format!("{} {}\n", status, id))?;
+    let r = fs::hard_link(&tmp, &done);
+    let _ = fs::remove_file(&tmp);
+    match r {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 48 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !id.starts_with('-')
 }
@@ -167,8 +184,20 @@ impl Store {
         let mut m = self.read_meta(id)?;
         f(&mut m);
         self.write_meta(id, &m)?;
+        // The completion marker comes last, after meta.json (and, in the worker, after patch.diff, receipt.json
+        // and the report, which are written before the final meta update). Every terminal transition goes
+        // through here, so a run gets exactly one DONE whoever ended it (worker, cancel, reconciler).
+        let status = m.str_of("status").unwrap_or("");
+        if is_terminal(status) {
+            let _ = write_done(&dir, id, status);
+        }
         drop(lock); // releases the lock
         Ok(m)
+    }
+
+    /// `<run dir>/DONE`: exists once the run is over, whatever the status. One line: "<status> <run_id>".
+    pub fn done_path(&self, id: &str) -> Result<PathBuf, String> {
+        Ok(self.run_dir(id)?.join("DONE"))
     }
 
     pub fn read_request(&self, id: &str) -> Result<Value, String> {

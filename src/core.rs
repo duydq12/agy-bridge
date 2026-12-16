@@ -849,6 +849,36 @@ pub fn get_run(store: &Store, id: &str) -> Result<Value, String> {
     Ok(store.reconcile(store.read_meta(id)?))
 }
 
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Text appended to the reply of agy_run / agy_follow / agy_council: where the run lives, the DONE marker and a
+/// ready-to-paste background wait. A tool call blocks the calling session, so the caller should NOT sit in agy_wait:
+/// it runs this command in the background (run_in_background / Monitor), keeps working, and reads the result when told.
+/// The loop is bounded (run wall cap + 2 minutes) and also ends when the worker process is gone without writing DONE.
+pub fn wait_hint(store: &Store, run_id: &str, timeout_s: u64) -> String {
+    let (Ok(dir), Ok(done)) = (store.run_dir(run_id), store.done_path(run_id)) else {
+        return String::new();
+    };
+    let pid = store.read_meta(run_id).ok().and_then(|m| m.i64_of("worker_pid")).unwrap_or(0);
+    let max = (timeout_s + 120) / 10 + 1;
+    let alive = if pid > 0 { format!(" || ! kill -0 {} 2>/dev/null", pid) } else { String::new() };
+    let d = shell_quote(&done.to_string_lossy());
+    format!(
+        "run dir: {}\nDONE marker: {} (created when the run ends, any status; one line \"<status> <run_id>\")\n\
+         Do not block on agy_wait. Run this in the background (Bash run_in_background, or Monitor) and keep working; when it exits, call agy_verify / agy_result:\n  \
+         n=0; until [ -f {d} ]{alive} || [ $n -ge {max} ]; do sleep 10; n=$((n+1)); done; cat {d} 2>/dev/null || echo \"no DONE for {id}: call agy_status\"\n\
+         Non-blocking status at any time: agy_status (or agy_list).",
+        dir.display(),
+        done.display(),
+        d = d,
+        alive = alive,
+        max = max,
+        id = run_id
+    )
+}
+
 pub fn wait_run(store: &Store, id: &str, timeout: Duration) -> Result<Value, String> {
     let t0 = Instant::now();
     loop {

@@ -126,6 +126,20 @@ out / over budget / violation, `2` refused or usage error.
    answers permission requests, snapshots the tree after every command agy ran, enforces the caps, reads `agy usage` again.
 7. At the end it writes `patch.diff` (only if there are changes and no violation), `receipt.json`, `commands.log` and copies the report.
 
+### Waiting without blocking the session
+
+A tool call blocks the calling Claude Code session, so do not loop on `agy_wait`. Every run gets `<run dir>/DONE` when it ends (any status:
+`done failed cancelled timeout over_tokens over_budget violation too_many_rejections`), one line `<status> <run_id>`. It is created atomically,
+exactly once, and only after `meta.json`, `patch.diff`, `receipt.json`, `commands.log` and the report are final (also for a cancelled run and for
+a worker that died: the reconciler writes it). The reply of `agy_run` / `agy_follow` / `agy_council` prints the paths and a bounded wait command:
+
+```sh
+n=0; until [ -f '<run dir>/DONE' ] || ! kill -0 <worker pid> 2>/dev/null || [ $n -ge <cap> ]; do sleep 10; n=$((n+1)); done; cat '<run dir>/DONE'
+```
+
+Run it in the background (Bash `run_in_background` or Monitor), keep working, then call `agy_verify` / `agy_result` when it exits. The loop ends
+at the run's wall cap + 2 minutes, or when the worker process is gone, and then says "no DONE ... call agy_status". `agy_status` and `agy_list` never block.
+
 ### Patch, receipt and verify
 
 `receipt.json` (example from a real run): `base_commit base_tree final_tree files[{path,status,mode,flags}] lines_added lines_deleted
@@ -142,6 +156,7 @@ yours. Claude's job is then a quick read of `patch.diff` and, if wanted, the wid
 
 ```text
 <home>/runs/<run_id>/
+  DONE (one line, when the run is over)
   request.json   prompt.md   log.ndjson   agy.log   agy.stderr   worker.log   box.sh
   meta.json      out.md      reply.md     patch.diff   receipt.json   commands.log   check.out
   base.git/      wt/         cancel (flag)   inputs/
@@ -214,7 +229,7 @@ untrusted with a per-call nonce (log lines can echo file or model text); the hea
 
 ## MCP server and Claude Code
 
-Tools: `agy_run` (async, returns a run id), `agy_wait`, `agy_verify`, `agy_result`, `agy_list`, `agy_cancel`, `agy_follow`,
+Tools: `agy_run` (async, returns a run id), `agy_status` (non-blocking), `agy_wait` (blocking, short final check only), `agy_verify`, `agy_result`, `agy_list`, `agy_cancel`, `agy_follow`,
 `agy_council`, `agy_usage`, `agy_logs`. `agy_run` accepts `prompt repo model task_id diff inputs paths out_name max_tokens timeout_s
 budget_pct check`. `allow_spend`, `allow_hits`, the quota thresholds, the box and the skills allowlist are **not** reachable from MCP:
 `budget_pct` can only be lowered, inputs must lie inside the repo, `check` is `builtin:*` or a name in `<home>/checks/`.

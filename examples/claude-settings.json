@@ -3,6 +3,7 @@
     "allow": [
       "mcp__agy-bridge__agy_usage",
       "mcp__agy-bridge__agy_list",
+      "mcp__agy-bridge__agy_status",
       "mcp__agy-bridge__agy_wait",
       "mcp__agy-bridge__agy_result",
       "mcp__agy-bridge__agy_verify",

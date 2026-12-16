@@ -15,7 +15,13 @@ with no questions asked and no human approving each step. You give the task, agy
    - The checkout is `HEAD`: commit or `--diff`-pass what agy needs; uncommitted work is not included.
    - `task_id`: your own id. `check`: `builtin:cited-lines` if the report must cite lines.
    - Never put secrets, personal names, e-mail addresses or GPS data in the prompt: the call is refused when it finds them.
-3. `agy_wait` (repeat). Do other work meanwhile.
+3. **Do not wait in a tool call.** Every MCP tool call blocks your whole session, and a run takes minutes. `agy_run` prints the run directory, the
+   `DONE` marker and a ready-to-paste wait command (`until [ -f .../DONE ]; do sleep 10; done; cat .../DONE`). Run that command **in the
+   background** (Bash with `run_in_background`, or the Monitor tool) and carry on with other work. You are told when it exits; its output is
+   the status line `<status> <run_id>`. The marker appears only after `patch.diff`, `receipt.json` and the report are final, and also for failed,
+   cancelled and violation runs. (If your permissions ask before a Bash command, allow that `until [ -f` pattern once.)
+   - Look without blocking: `agy_status` (status line + whether DONE exists), `agy_list`, or `status` in `meta.json`.
+   - `agy_wait` only as a final check with a short timeout (<= 20 s). Never call it repeatedly.
 4. `agy_verify` (read-only): does `patch.diff` apply to the repository, was it touched, which commands agy already ran green **at exactly the tree the patch produces**.
 5. Read `patch.diff` (the path is in the summary). Review it like a colleague's diff; it is the truth, the report in `agy_result` is only a claim.
    Look at what `agy_verify` flags (symlinks, exec bits, binaries, git metadata, nested repos).

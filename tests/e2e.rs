@@ -697,3 +697,101 @@ fn a_session_shared_by_a_follow_run_is_cleaned_once_for_both_runs() {
         assert_eq!(core::get_run(&e.store, id).unwrap().path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()), Some(true));
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// DONE marker: a script can wait with `until [ -f DONE ]`
+// ---------------------------------------------------------------------------------------------
+
+fn done_text(e: &Env, id: &str) -> Option<String> {
+    std::fs::read_to_string(e.store.done_path(id).unwrap()).ok()
+}
+
+#[test]
+fn done_appears_once_and_only_after_the_result_files() {
+    let e = Env::new();
+    let l = core::start_run(&e.store, &e.opts("Fix src/a.rs\nFAKE: edit=src/a.rs exec=grep~-q~edited~src/a.rs")).unwrap();
+    let dir = e.store.run_dir(&l.run_id).unwrap();
+    let t0 = Instant::now();
+    // Spin on DONE alone (no help from meta.json) and check everything the moment it shows up.
+    let first = loop {
+        if let Some(t) = done_text(&e, &l.run_id) {
+            break t;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60), "no DONE");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(first, format!("done {}\n", l.run_id));
+    for f in ["meta.json", "out.md", "patch.diff", "receipt.json", "commands.log"] {
+        assert!(dir.join(f).exists(), "{} must exist when DONE shows up", f);
+    }
+    let m = e.store.read_meta(&l.run_id).unwrap();
+    assert_eq!(st(&m), "done", "meta.json must already be final when DONE shows up");
+    assert!(m.str_of("patch_sha256").is_some());
+    // Later updates of the same run (gc, reconcile, ...) neither rewrite nor duplicate it.
+    let mtime = std::fs::metadata(dir.join("DONE")).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    e.store.update_meta(&l.run_id, |m| m.set("note", "later")).unwrap();
+    let _ = core::get_run(&e.store, &l.run_id).unwrap();
+    assert_eq!(std::fs::metadata(dir.join("DONE")).unwrap().modified().unwrap(), mtime);
+    assert_eq!(done_text(&e, &l.run_id).unwrap(), first);
+    let strays: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|d| d.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("DONE")).collect();
+    assert_eq!(strays, vec!["DONE".to_string()], "no temp files left");
+}
+
+#[test]
+fn done_is_not_there_while_the_run_is_running() {
+    let e = Env::new();
+    let l = core::start_run(&e.store, &e.opts("FAKE: sleep=3")).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(done_text(&e, &l.run_id).is_none());
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(60)).unwrap();
+    assert!(store::is_terminal(st(&m).as_str()));
+    assert_eq!(done_text(&e, &l.run_id).unwrap(), format!("{} {}\n", st(&m), l.run_id));
+}
+
+#[test]
+fn cancelling_a_run_writes_done() {
+    let e = Env::new();
+    let l = core::start_run(&e.store, &e.opts("FAKE: sleep=30")).unwrap();
+    let t0 = Instant::now();
+    while st(&core::get_run(&e.store, &l.run_id).unwrap()) != "running" {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    core::cancel_run(&e.store, &l.run_id).unwrap();
+    core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    let t1 = Instant::now();
+    while done_text(&e, &l.run_id).is_none() {
+        assert!(t1.elapsed() < Duration::from_secs(10), "no DONE after cancel");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(done_text(&e, &l.run_id).unwrap(), format!("cancelled {}\n", l.run_id));
+}
+
+#[test]
+fn a_violation_and_a_dead_worker_also_write_done() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: sneaky_delete=src/b.rs edit=src/a.rs"));
+    let id = m.str_of("run_id").unwrap().to_string();
+    assert_eq!(st(&m), "violation");
+    assert_eq!(done_text(&e, &id).unwrap(), format!("violation {}\n", id));
+    assert!(!e.store.run_dir(&id).unwrap().join("patch.diff").exists(), "a violation has no patch");
+
+    let l = core::start_run(&e.store, &e.opts("FAKE: sleep=30")).unwrap();
+    let t0 = Instant::now();
+    let pid = loop {
+        let m = core::get_run(&e.store, &l.run_id).unwrap();
+        if st(&m) == "running" {
+            break m.i64_of("worker_pid").unwrap();
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(done_text(&e, &l.run_id).is_none());
+    std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let m = core::get_run(&e.store, &l.run_id).unwrap(); // the reconciler marks it failed
+    assert_eq!(st(&m), "failed");
+    assert_eq!(done_text(&e, &l.run_id).unwrap(), format!("failed {}\n", l.run_id));
+}

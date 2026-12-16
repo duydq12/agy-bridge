@@ -318,3 +318,47 @@ fn agy_logs_is_fenced_redacted_and_bounded() {
     let (t, err) = m.tool("agy_logs", Value::obj().with("id", id.as_str()));
     assert!(err && t.contains("has no agy.log"), "{}", t);
 }
+
+#[test]
+fn background_wait_command_and_agy_status() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let (started, err) = m.tool("agy_run", args("Fix src/a.rs\nFAKE: edit=src/a.rs sleep=2"));
+    assert!(!err, "{}", started);
+    let id = started.split_whitespace().nth(2).unwrap().trim_end_matches('.').to_string();
+    let done = format!("{}/runs/{}/DONE", e.store.cfg.home.display(), id);
+    assert!(started.contains(&done) && started.contains("until [ -f") && started.contains("run_in_background"), "{}", started);
+    // agy_status never blocks and reports the marker
+    let t0 = std::time::Instant::now();
+    let (s1, err) = m.tool("agy_status", Value::obj().with("id", id.as_str()));
+    assert!(!err && s1.contains("not yet") && t0.elapsed() < Duration::from_secs(2), "{}", s1);
+    // the printed command is the acceptance test: paste it in a shell and it ends with the DONE line
+    let cmd = started.lines().find(|l| l.contains("until [ -f")).unwrap().trim().to_string();
+    let out = Command::new("sh").arg("-c").arg(&cmd).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("done {}", id), "{}", cmd);
+    let (s2, _) = m.tool("agy_status", Value::obj().with("id", id.as_str()));
+    assert!(s2.contains("[done]") && s2.contains("(exists)"), "{}", s2);
+}
+
+#[test]
+fn the_wait_command_stops_when_the_worker_is_gone() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let (started, _) = m.tool("agy_run", args("FAKE: sleep=60"));
+    let id = started.split_whitespace().nth(2).unwrap().trim_end_matches('.').to_string();
+    let t0 = std::time::Instant::now();
+    let pid = loop {
+        let meta = e.store.read_meta(&id).unwrap();
+        if meta.str_of("status") == Some("running") {
+            break meta.i64_of("worker_pid").unwrap();
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(100));
+    };
+    Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    let cmd = started.lines().find(|l| l.contains("until [ -f")).unwrap().trim().to_string();
+    let t1 = std::time::Instant::now();
+    let out = Command::new("sh").arg("-c").arg(&cmd).output().unwrap();
+    assert!(t1.elapsed() < Duration::from_secs(30), "the loop must not wait for the whole cap");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no DONE"), "{}", String::from_utf8_lossy(&out.stdout));
+}
