@@ -1,0 +1,5 @@
+{
+  "name": "claude-agy",
+  "version": "0.1.0",
+  "description": "Second-reviewer bridge to Antigravity (agy, Gemini 4): rule-checked ACP jobs, run store, quota guard, MCP tools"
+}

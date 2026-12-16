@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__claude-agy__agy_usage",
+      "mcp__claude-agy__agy_list",
+      "mcp__claude-agy__agy_wait",
+      "mcp__claude-agy__agy_result"
+    ],
+    "ask": [
+      "mcp__claude-agy__agy_run",
+      "mcp__claude-agy__agy_follow",
+      "mcp__claude-agy__agy_council",
+      "mcp__claude-agy__agy_cancel"
+    ]
+  }
+}
