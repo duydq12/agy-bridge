@@ -1,0 +1,23 @@
+[package]
+name = "claude-agy"
+version = "0.1.0"
+edition = "2021"
+description = "Bridge between Claude Code and Antigravity (agy): rule-checked ACP jobs, run store, MCP server"
+
+# No third-party crates on purpose: std only.
+[dependencies]
+
+[lib]
+name = "claude_agy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "claude-agy"
+path = "src/main.rs"
+
+[[bin]]
+name = "fake_agy"
+path = "src/bin/fake_agy.rs"
+
+[profile.release]
+opt-level = 2
