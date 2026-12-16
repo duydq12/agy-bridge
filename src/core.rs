@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen-high";
 pub const INPUT_DIR: &str = "_agy_inputs";
+pub const DEFAULT_APP_DIR: &str = "antigravity-cli";
 
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -112,8 +113,15 @@ fn spawn_worker(store: &Store, run_id: &str) -> Result<i64, String> {
     let dir = store.run_dir(run_id)?;
     let log = fs::OpenOptions::new().create(true).append(true).open(dir.join("worker.log")).map_err(|e| e.to_string())?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
-    let child = Command::new(&store.cfg.worker_exe)
-        .arg("worker")
+    let mut cmd = Command::new(&store.cfg.worker_exe);
+    cmd.arg("worker");
+    if let Some(d) = &store.cfg.agy_app_dir {
+        cmd.arg("--app-dir").arg(d);
+    }
+    if let Some(g) = &store.cfg.agy_gemini_dir {
+        cmd.arg("--gemini-dir").arg(g);
+    }
+    let child = cmd
         .arg("--home")
         .arg(&store.cfg.home)
         .arg("--agy")
@@ -371,6 +379,9 @@ pub fn start_follow(store: &Store, parent_id: &str, prompt: &str, base: &RunOpti
         return Err(format!("run {} is still {}: wait for it before following up", parent_id, st));
     }
     let sid = parent.str_of("session_id").ok_or("the run has no session id (it failed before a session was opened)")?.to_string();
+    if is_deleted(&parent) {
+        return Err("the agy conversation of this run was cleaned (gc --agy-sessions): it cannot be followed".into());
+    }
     for m in store.list() {
         if m.str_of("session_id") == Some(sid.as_str()) && !store::is_terminal(m.str_of("status").unwrap_or("")) {
             return Err(format!("run {} is already using this session", m.str_of("run_id").unwrap_or("?")));
@@ -415,6 +426,11 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
     let prompt = fs::read_to_string(dir.join("prompt.md")).map_err(|e| e.to_string())?;
     let spec = JobSpec {
         agy_bin: store.cfg.agy_bin.clone(),
+        agy_args: {
+            let mut a = vec!["--log-file".to_string(), dir.join("agy.log").to_string_lossy().into_owned()];
+            a.extend(store.cfg.agy_acp_args());
+            a
+        },
         worktree: worktree.clone(),
         out_rel: out_rel.clone(),
         model: model.clone(),
@@ -499,6 +515,8 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         _ => None,
     };
 
+    let agy_data = agy_data_value(store, outcome.session_id.as_deref(), &dir);
+
     // Check hook.
     let mut check_result: Option<Value> = None;
     if let Some(cmd) = req.str_of("check") {
@@ -528,6 +546,9 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         m.set("out_bytes", fs::metadata(&out_dst).map(|md| md.len()).unwrap_or(0));
         m.set("error", error.clone());
         m.set("warnings", Value::Arr(warnings.clone()));
+        if let Some(d) = &agy_data {
+            m.set("agy_data", d.clone());
+        }
         m.set("usage_after", usage_after.as_ref().map(|u| u.to_value()).unwrap_or(Value::Null));
         m.set("weekly_spent_pct", spent);
         m.set("weekly_left_pct", pct(w_after));
@@ -538,6 +559,115 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
     })?;
     let _ = fs::remove_file(dir.join("cancel"));
     Ok(())
+}
+
+/// Where agy keeps this session (conversation db, brain, our --log-file copy): needed to find, size and clean it,
+/// and to open it from the Antigravity IDE.
+fn agy_data_value(store: &Store, sid: Option<&str>, run_dir: &Path) -> Option<Value> {
+    let sid = sid.filter(|s| store::valid_id(s))?;
+    let base = store.cfg.agy_data_dir();
+    let conv = base.join("conversations").join(format!("{}.db", sid));
+    let brain = base.join("brain").join(sid);
+    let log = run_dir.join("agy.log");
+    let size = |p: &Path| if p.is_dir() { export::dir_size(p) } else { fs::metadata(p).map(|m| m.len()).unwrap_or(0) };
+    Some(
+        Value::obj()
+            .with("app_dir", store.cfg.agy_app_dir.as_deref().unwrap_or(DEFAULT_APP_DIR))
+            .with("conversation", conv.to_string_lossy().as_ref())
+            .with("conversation_exists", conv.exists())
+            .with("brain", brain.to_string_lossy().as_ref())
+            .with("bytes", size(&conv) + size(&brain))
+            .with("log", log.to_string_lossy().as_ref())
+            .with("log_bytes", size(&log))
+            .with("deleted", false),
+    )
+}
+
+/// Remove `<data dir>/brain/<sid>` (the sid was validated by the caller; a symlink is unlinked, never followed).
+fn remove_brain(brain: &Path) {
+    match fs::symlink_metadata(brain) {
+        Ok(md) if md.file_type().is_symlink() => {
+            let _ = fs::remove_file(brain);
+        }
+        Ok(md) if md.is_dir() => {
+            let _ = fs::remove_dir_all(brain);
+        }
+        _ => {}
+    }
+}
+
+fn is_deleted(m: &Value) -> bool {
+    m.path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Clean the agy-side conversations of the sessions WE created (never anything else). Dry run unless `execute`.
+/// Only sessions in agy's own CLI store can be cleaned with `agy conversations clean`; sessions kept in the IDE store
+/// (`--app-dir antigravity`) are reported, not touched.
+pub fn gc_agy_sessions(store: &Store, older_than_days: f64, execute: bool) -> Result<Vec<String>, String> {
+    let cutoff = util::now_secs() - older_than_days * 86_400.0;
+    let mut by_sid: std::collections::BTreeMap<String, Vec<Value>> = std::collections::BTreeMap::new();
+    for m in store.list() {
+        if let Some(sid) = m.str_of("session_id").filter(|s| store::valid_id(s)) {
+            by_sid.entry(sid.to_string()).or_default().push(m);
+        }
+    }
+    let mut lines = Vec::new();
+    let brain_of = |sid: &str| store.cfg.agy_data_dir().join("brain").join(sid);
+    for (sid, runs) in by_sid {
+        if runs.iter().all(is_deleted) && !brain_of(&sid).exists() {
+            continue;
+        }
+        let busy = runs.iter().any(|m| !store::is_terminal(m.str_of("status").unwrap_or("")));
+        let young = runs.iter().any(|m| m.get("created_ts").and_then(|v| v.as_f64()).unwrap_or(0.0) > cutoff);
+        if busy || young {
+            continue;
+        }
+        let app = runs.iter().find_map(|m| m.path(&["agy_data", "app_dir"]).and_then(|v| v.as_str())).unwrap_or(DEFAULT_APP_DIR).to_string();
+        if app != DEFAULT_APP_DIR {
+            lines.push(format!("{}: kept in the IDE store `{}`; agy cannot clean it, delete it from the Antigravity IDE", sid, app));
+            continue;
+        }
+        let brain = brain_of(&sid);
+        let brain_kb = if brain.is_dir() { export::dir_size(&brain) / 1024 } else { 0 };
+        if runs.iter().all(is_deleted) {
+            // agy already cleaned the conversation but `agy conversations clean` leaves brain/<sid> behind
+            if execute {
+                remove_brain(&brain);
+            }
+            lines.push(format!("{}: {} leftover brain dir ({} KB)", sid, if execute { "removed" } else { "would remove" }, brain_kb));
+            continue;
+        }
+        let mut cmd = Command::new(&store.cfg.agy_bin);
+        cmd.args(["conversations", "clean"]).arg(if execute { "--yes" } else { "--dry-run" }).arg("--").arg(&sid);
+        let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run agy conversations clean: {}", e))?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().replace('\n', " | ");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // "not found" = already gone (cleaned by hand, or by agy itself): record that instead of failing for ever
+        let already_gone = !out.status.success() && stderr.contains("not found");
+        if !out.status.success() && !already_gone {
+            lines.push(format!("{}: agy conversations clean failed: {}", sid, util::truncate_chars(stderr.trim(), 200)));
+            continue;
+        }
+        if already_gone {
+            lines.push(format!("{}: conversation already gone in agy{} (+ brain dir {} KB)", sid, if execute { ", recorded" } else { "" }, brain_kb));
+        } else {
+            lines.push(format!("{}: {}{} (+ brain dir {} KB)", sid, if execute { "cleaned: " } else { "would clean: " }, util::truncate_chars(&text, 160), brain_kb));
+        }
+        if execute {
+            remove_brain(&brain);
+            for m in &runs {
+                if let Some(id) = m.str_of("run_id") {
+                    let _ = store.update_meta(id, |meta| {
+                        // runs recorded before agy_data existed get a minimal record
+                        let mut d = meta.get("agy_data").cloned().unwrap_or_else(|| Value::obj().with("app_dir", DEFAULT_APP_DIR));
+                        d.set("deleted", true);
+                        meta.set("agy_data", d);
+                    });
+                }
+            }
+        }
+    }
+    Ok(lines)
 }
 
 // ---------------------------------------------------------------------------------------------

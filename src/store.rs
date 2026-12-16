@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub home: PathBuf,
     pub agy_bin: String,
+    /// agy data directory name under the gemini dir (`agy acp --app-data-dir`). None = agy's default (`antigravity-cli`).
+    /// Set it to `antigravity` to make the sessions visible in the Antigravity IDE / VS Code extension.
+    pub agy_app_dir: Option<String>,
+    /// agy's gemini dir (`--gemini-dir`). None = agy's default (`~/.gemini`).
+    pub agy_gemini_dir: Option<PathBuf>,
     /// Binary used to spawn the detached worker (defaults to the current executable).
     pub worker_exe: PathBuf,
 }
@@ -27,7 +32,32 @@ impl Config {
         let default_agy = PathBuf::from(&home_dir).join(".gemini/bin/agy");
         let agy_bin = std::env::var("CLAUDE_AGY_BIN").unwrap_or_else(|_| if default_agy.exists() { default_agy.to_string_lossy().into_owned() } else { "agy".into() });
         let worker_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("claude-agy"));
-        Config { home, agy_bin, worker_exe }
+        let agy_app_dir = std::env::var("CLAUDE_AGY_APP_DIR").ok().filter(|s| !s.is_empty());
+        let agy_gemini_dir = std::env::var("CLAUDE_AGY_GEMINI_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
+        Config { home, agy_bin, agy_app_dir, agy_gemini_dir, worker_exe }
+    }
+
+    pub fn gemini_dir(&self) -> PathBuf {
+        self.agy_gemini_dir.clone().unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".gemini"))
+    }
+
+    /// Directory where agy keeps conversations / brain / logs for the sessions we create.
+    pub fn agy_data_dir(&self) -> PathBuf {
+        self.gemini_dir().join(self.agy_app_dir.as_deref().unwrap_or("antigravity-cli"))
+    }
+
+    /// Extra arguments for `agy acp` that follow the configuration (not the per-run log file).
+    pub fn agy_acp_args(&self) -> Vec<String> {
+        let mut a = Vec::new();
+        if let Some(d) = &self.agy_app_dir {
+            a.push("--app-data-dir".into());
+            a.push(d.clone());
+        }
+        if let Some(g) = &self.agy_gemini_dir {
+            a.push("--gemini-dir".into());
+            a.push(g.to_string_lossy().into_owned());
+        }
+        a
     }
 }
 
@@ -171,7 +201,7 @@ mod tests {
 
     fn store() -> Store {
         let home = std::env::temp_dir().join(format!("agy_store_{}", util::random_hex(4)));
-        Store::new(Config { home, agy_bin: "agy".into(), worker_exe: "x".into() })
+        Store::new(Config { home, agy_bin: "agy".into(), agy_app_dir: None, agy_gemini_dir: None, worker_exe: "x".into() })
     }
 
     #[test]

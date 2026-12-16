@@ -443,3 +443,148 @@ fn dead_worker_is_reported_failed() {
     assert_eq!(st(&m), "failed");
     assert_eq!(m.str_of("error"), Some("worker process died"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// agy-side data: where the session lives, the per-run agy log, sync to the IDE store, cleaning
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn run_records_where_agy_keeps_the_session_and_its_log() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("hello"));
+    assert_eq!(st(&m), "done");
+    let sid = m.str_of("session_id").unwrap();
+    let d = m.get("agy_data").expect("agy_data in meta.json");
+    assert_eq!(d.str_of("app_dir"), Some("antigravity-cli"));
+    let conv = d.str_of("conversation").unwrap();
+    assert!(conv.ends_with(&format!("/antigravity-cli/conversations/{}.db", sid)), "{}", conv);
+    assert_eq!(d.bool_of("conversation_exists"), Some(true));
+    assert!(std::path::Path::new(conv).exists());
+    assert!(d.str_of("brain").unwrap().ends_with(sid));
+    assert!(d.i64_of("bytes").unwrap() >= 2048);
+    assert_eq!(d.bool_of("deleted"), Some(false));
+    // agy was started with a per-run log file, and the log is in the run dir
+    let args = fs::read_to_string(e.state.join("args.log")).unwrap();
+    let dir = e.store.run_dir(m.str_of("run_id").unwrap()).unwrap();
+    assert!(args.contains(&format!("--log-file {}", dir.join("agy.log").display())), "{}", args);
+    assert!(args.contains("--gemini-dir"), "{}", args);
+    assert!(!args.contains("--app-data-dir"), "the default store must not be overridden: {}", args);
+    assert!(fs::read_to_string(dir.join("agy.log")).unwrap().contains(sid));
+    assert!(d.i64_of("log_bytes").unwrap() > 0);
+}
+
+#[test]
+fn app_dir_syncs_sessions_to_the_ide_store() {
+    let e = Env::new();
+    let mut store = e.store.clone();
+    store.cfg.agy_app_dir = Some("antigravity".into());
+    let l = core::start_run(&store, &e.opts("hello")).unwrap();
+    let m = core::wait_run(&store, &l.run_id, Duration::from_secs(60)).unwrap();
+    assert_eq!(st(&m), "done", "{}", m.pretty());
+    let args = fs::read_to_string(e.state.join("args.log")).unwrap();
+    assert!(args.contains("--app-data-dir antigravity"), "{}", args);
+    let sid = m.str_of("session_id").unwrap();
+    assert!(e.root.join("gemini/antigravity/conversations").join(format!("{}.db", sid)).exists());
+    assert!(!e.root.join("gemini/antigravity-cli/conversations").join(format!("{}.db", sid)).exists());
+    assert_eq!(m.path(&["agy_data", "app_dir"]).and_then(|v| v.as_str()), Some("antigravity"));
+    // agy cannot clean the IDE store: the run is reported, nothing is touched
+    let lines = core::gc_agy_sessions(&store, 0.0, true).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("kept in the IDE store") && lines[0].contains(sid), "{:?}", lines);
+    assert!(e.root.join("gemini/antigravity/conversations").join(format!("{}.db", sid)).exists());
+    assert_eq!(core::get_run(&store, &l.run_id).unwrap().path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()), Some(false));
+}
+
+#[test]
+fn gc_agy_sessions_cleans_only_our_finished_sessions() {
+    let e = Env::new();
+    let m1 = e.run_to_end(&e.opts("one"));
+    let m2 = e.run_to_end(&e.opts("two"));
+    let conv = |m: &claude_agy::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "conversation"]).and_then(|v| v.as_str()).unwrap());
+    // a conversation of the human in the same store must never be touched
+    let foreign = conv(&m1).with_file_name("11111111-foreign-conversation.db");
+    fs::write(&foreign, "mine").unwrap();
+    // an active run is skipped
+    let active = core::start_run(&e.store, &e.opts("FAKE: sleep=20")).unwrap();
+
+    // dry run: reports, deletes nothing
+    let lines = core::gc_agy_sessions(&e.store, 0.0, false).unwrap();
+    assert_eq!(lines.len(), 2, "{:?}", lines);
+    assert!(lines.iter().all(|l| l.contains("would clean")), "{:?}", lines);
+    assert!(conv(&m1).exists() && conv(&m2).exists());
+
+    // too young for a 1-day threshold
+    assert!(core::gc_agy_sessions(&e.store, 1.0, true).unwrap().is_empty());
+    assert!(conv(&m1).exists());
+
+    let lines = core::gc_agy_sessions(&e.store, 0.0, true).unwrap();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|l| l.contains("cleaned")), "{:?}", lines);
+    assert!(!conv(&m1).exists() && !conv(&m2).exists());
+    assert!(foreign.exists(), "a conversation we did not create was deleted");
+    let brain = |m: &claude_agy::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "brain"]).and_then(|v| v.as_str()).unwrap());
+    assert!(!brain(&m1).exists() && !brain(&m2).exists(), "agy leaves brain/<sid> behind; gc must remove it");
+    // a brain dir that is not one of our sessions is left alone
+    let other_brain = brain(&m1).with_file_name("someone-elses-session");
+    fs::create_dir_all(&other_brain).unwrap();
+    for m in [&m1, &m2] {
+        let again = core::get_run(&e.store, m.str_of("run_id").unwrap()).unwrap();
+        assert_eq!(again.path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()), Some(true));
+    }
+    // the active run keeps its session
+    let a = core::get_run(&e.store, &active.run_id).unwrap();
+    assert_eq!(a.path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()), None);
+    // nothing left to do; a cleaned session cannot be followed
+    assert!(core::gc_agy_sessions(&e.store, 0.0, true).unwrap().is_empty());
+    assert!(other_brain.exists());
+    // a leftover brain dir of an already cleaned run (older tool version) is swept on the next gc
+    fs::create_dir_all(brain(&m1)).unwrap();
+    fs::write(brain(&m1).join("x"), "x").unwrap();
+    let lines = core::gc_agy_sessions(&e.store, 0.0, false).unwrap();
+    assert!(lines.len() == 1 && lines[0].contains("would remove leftover brain"), "{:?}", lines);
+    assert!(brain(&m1).exists(), "dry run must not delete");
+    let lines = core::gc_agy_sessions(&e.store, 0.0, true).unwrap();
+    assert!(lines[0].contains("removed leftover brain"), "{:?}", lines);
+    assert!(!brain(&m1).exists());
+    let base = RunOptions { poll_s: 0, ..Default::default() };
+    let err = core::start_follow(&e.store, m1.str_of("run_id").unwrap(), "more", &base).unwrap_err();
+    assert!(err.contains("was cleaned"), "{}", err);
+    core::cancel_run(&e.store, &active.run_id).unwrap();
+    core::wait_run(&e.store, &active.run_id, Duration::from_secs(30)).unwrap();
+}
+
+#[test]
+fn legacy_runs_and_already_gone_conversations_are_recorded_as_cleaned() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("one"));
+    let id = m.str_of("run_id").unwrap().to_string();
+    // simulate a run recorded by an older version (no agy_data) whose conversation is already gone
+    e.store.update_meta(&id, |m| {
+        if let claude_agy::json::Value::Obj(items) = m {
+            items.retain(|(k, _)| k != "agy_data");
+        }
+    })
+    .unwrap();
+    let conv = e.root.join("gemini/antigravity-cli/conversations").join(format!("{}.db", m.str_of("session_id").unwrap()));
+    fs::remove_file(&conv).unwrap();
+    let lines = core::gc_agy_sessions(&e.store, 0.0, true).unwrap();
+    assert!(lines.len() == 1 && lines[0].contains("already gone"), "{:?}", lines);
+    let again = core::get_run(&e.store, &id).unwrap();
+    assert_eq!(again.path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()), Some(true));
+    assert!(core::gc_agy_sessions(&e.store, 0.0, true).unwrap().is_empty() || !e.root.join("gemini/antigravity-cli/brain").join(m.str_of("session_id").unwrap()).exists());
+}
+
+#[test]
+fn a_session_shared_by_a_follow_run_is_cleaned_once_for_both_runs() {
+    let e = Env::new();
+    let first = e.run_to_end(&e.opts("one"));
+    let base = RunOptions { poll_s: 0, grace_s: 5, timeout_s: 60, ..Default::default() };
+    let l = core::start_follow(&e.store, first.str_of("run_id").unwrap(), "two", &base).unwrap();
+    let second = core::wait_run(&e.store, &l.run_id, Duration::from_secs(60)).unwrap();
+    assert_eq!(first.str_of("session_id"), second.str_of("session_id"));
+    let lines = core::gc_agy_sessions(&e.store, 0.0, true).unwrap();
+    assert_eq!(lines.len(), 1, "{:?}", lines);
+    for id in [first.str_of("run_id").unwrap(), second.str_of("run_id").unwrap()] {
+        assert_eq!(core::get_run(&e.store, id).unwrap().path(&["agy_data", "deleted"]).and_then(|v| v.as_bool()), Some(true));
+    }
+}

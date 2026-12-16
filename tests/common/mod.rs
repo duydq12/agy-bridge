@@ -38,9 +38,9 @@ impl Env {
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "init"]);
         let shim = root.join("agy");
-        fs::write(&shim, format!("#!/bin/sh\nexec \"{}\" --state \"{}\" \"$@\"\n", env!("CARGO_BIN_EXE_fake_agy"), state.display())).unwrap();
+        fs::write(&shim, format!("#!/bin/sh\nFAKE_GEMINI_DIR=\"{}\" exec \"{}\" --state \"{}\" \"$@\"\n", root.join("gemini").display(), env!("CARGO_BIN_EXE_fake_agy"), state.display())).unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-        let cfg = Config { home: root.join("home"), agy_bin: shim.to_string_lossy().into_owned(), worker_exe: PathBuf::from(env!("CARGO_BIN_EXE_claude-agy")) };
+        let cfg = Config { home: root.join("home"), agy_bin: shim.to_string_lossy().into_owned(), agy_app_dir: None, agy_gemini_dir: Some(root.join("gemini")), worker_exe: PathBuf::from(env!("CARGO_BIN_EXE_claude-agy")) };
         Env { root, repo, state, shim, store: Store::new(cfg) }
     }
 

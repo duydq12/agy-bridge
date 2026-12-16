@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 pub struct JobSpec {
     pub agy_bin: String,
+    /// Extra flags for `agy acp` (log file, data dir).
+    pub agy_args: Vec<String>,
     pub worktree: PathBuf,
     pub out_rel: String,
     pub model: String,
@@ -278,7 +280,7 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
             return finish(out);
         }
     };
-    let agy = match AcpProc::spawn(&spec.agy_bin, &spec.worktree, &spec.stderr_path) {
+    let agy = match AcpProc::spawn(&spec.agy_bin, &spec.agy_args, &spec.worktree, &spec.stderr_path) {
         Ok(a) => a,
         Err(e) => {
             out.error = Some(e);

@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const BOOL_FLAGS: [&str; 10] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full"];
+const BOOL_FLAGS: [&str; 12] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes"];
 
 const HELP: &str = "claude-agy: bridge between Claude Code and Antigravity (agy)
 
@@ -28,12 +28,15 @@ USAGE
   claude-agy council --models a,b[,c] (same options as run)
   claude-agy usage   [--json]
   claude-agy gc      [--older-than DAYS] [--runs]   (remove worktrees, or whole runs)
+  claude-agy gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy-side conversations WE created; dry run without --yes)
   claude-agy mcp                                    (MCP server on stdio)
   claude-agy check cited-lines [--file OUT] [--root DIR]
   claude-agy help
 
 GLOBAL  --home DIR (store, default ~/.claude-agy)   --agy PATH (agy binary)
-ENV     CLAUDE_AGY_HOME, CLAUDE_AGY_BIN
+        --app-dir NAME   agy data dir for new sessions (`antigravity` = visible in the Antigravity IDE / VS Code extension;
+                         default agy's own CLI store `antigravity-cli`)   --gemini-dir DIR (default ~/.gemini)
+ENV     CLAUDE_AGY_HOME, CLAUDE_AGY_BIN, CLAUDE_AGY_APP_DIR, CLAUDE_AGY_GEMINI_DIR
 
 --check runs in the run's checkout with AGY_OUT, AGY_RUN_ID, AGY_RUN_DIR, AGY_WORKTREE, AGY_REPO set.
   `builtin:cited-lines` verifies that every cited path:line exists.
@@ -186,6 +189,16 @@ fn print_meta(m: &Value, json: bool) {
                 println!("warning: {}", x.as_str().unwrap_or(""));
             }
         }
+        if let Some(d) = m.get("agy_data") {
+            println!(
+                "agy: session {} in `{}`{}, {} KB, log {}",
+                m.str_of("session_id").unwrap_or("?"),
+                d.str_of("app_dir").unwrap_or("?"),
+                if d.bool_of("deleted") == Some(true) { " (cleaned)" } else { "" },
+                d.i64_of("bytes").unwrap_or(0) / 1024,
+                d.str_of("log").unwrap_or("?")
+            );
+        }
     }
 }
 
@@ -211,6 +224,12 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
     }
     if let Some(b) = a.get("agy") {
         cfg.agy_bin = b.clone();
+    }
+    if let Some(d) = a.get("app-dir") {
+        cfg.agy_app_dir = Some(d.clone());
+    }
+    if let Some(d) = a.get("gemini-dir") {
+        cfg.agy_gemini_dir = Some(PathBuf::from(d));
     }
     let store = Store::new(cfg);
     let json = a.flag("json");
@@ -314,6 +333,20 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                         g.five_hour_reset
                     );
                 }
+            }
+            Ok(0)
+        }
+        "gc" if a.flag("agy-sessions") => {
+            let days = a.num::<f64>("older-than")?.unwrap_or(0.0);
+            let execute = a.flag("yes");
+            let lines = core::gc_agy_sessions(&store, days, execute)?;
+            for l in &lines {
+                println!("{}", l);
+            }
+            if lines.is_empty() {
+                println!("no agy conversations of ours to clean");
+            } else if !execute {
+                println!("dry run: add --yes to clean");
             }
             Ok(0)
         }

@@ -48,6 +48,7 @@ claude-agy follow  RUN_ID --prompt TEXT [--check CMD]   # same agy session
 claude-agy council --models hydrogen-high,neon-high --prompt TEXT   # same prompt to 2-3 models, side by side
 claude-agy usage   [--json]
 claude-agy gc      [--older-than DAYS] [--runs]
+claude-agy gc --agy-sessions [--older-than DAYS] [--yes]   # clean agy-side conversations we created (dry run without --yes)
 claude-agy mcp                                      # MCP server on stdio
 claude-agy check cited-lines [--file OUT] [--root DIR]
 ```
@@ -113,6 +114,32 @@ table of which `path:line` citations each model made (agreement is a signal), th
 over models and must fit the budget. While a council runs, the weekly counter they all draw from is shared, so each
 member's `weekly_spent_pct` includes the others.
 
+## agy-side data, logs, and seeing sessions in the Antigravity IDE
+
+Every job also leaves data **inside agy**, outside our store. Measured on 2026-12-16 (agy 1.5.32):
+
+| what | where (default CLI store `~/.gemini/antigravity-cli`) | size per small run |
+|---|---|---|
+| conversation (prompt, diff, answer) | `conversations/<session>.db` | 0.4-1.6 MB |
+| "brain" (agent scratch / artifacts) | `brain/<session>/` | 10-600 KB |
+| agy process log | `log/cli-<time>.log`, **and** `<run>/agy.log` (we pass `--log-file`) | 15-60 KB |
+| index row | `conversation_summaries.db` (also `annotations/`) | - |
+
+* `meta.json` has `agy_data` (store name, conversation path, brain path, bytes, log path, `deleted`), and `show` prints it.
+  The agy conversation title is chosen by the model; the link back to our run is the workspace path
+  (`.../runs/<run_id>/wt`) stored in the agy index, and `session_id` in `meta.json`.
+* **Cleaning.** `claude-agy gc --agy-sessions` (dry run) / `--yes` runs `agy conversations clean` for the sessions **we** created only
+  (ids come from our store; your own conversations are never touched), then removes the leftover `brain/<session>`: `agy conversations clean`
+  deletes the conversation and its index row but leaves `brain/` behind. A cleaned run cannot be `follow`ed. Sessions younger than
+  `--older-than` days, and sessions of running runs, are skipped.
+* **Seeing sessions in the Antigravity IDE / VS Code extension.** The CLI/ACP and the IDE use two separate stores with the same format:
+  `~/.gemini/antigravity-cli` and `~/.gemini/antigravity`. The extension lists only the second. Start our jobs with
+  `--app-dir antigravity` (or `CLAUDE_AGY_APP_DIR=antigravity`, e.g. in the `env` of the MCP config) and `agy acp --app-data-dir antigravity`
+  registers them there. Trade-offs: `agy conversations clean` cannot see the IDE store, so `gc --agy-sessions` only reports those sessions
+  (delete them from the IDE); the IDE shows the run's checkout path as the workspace, which `gc` removes; the IDE store is a
+  shared, live database of the IDE (verified to work with a real run, but it is agy's own data, not ours).
+  Reload the VS Code window if the list does not refresh.
+
 ## MCP server and Claude Code
 
 Tools: `agy_run` (async, returns a run id), `agy_wait`, `agy_result`, `agy_list`, `agy_cancel`, `agy_follow`, `agy_council`,
@@ -164,7 +191,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 89 tests, no quota, no network
+cargo test        # 96 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, permission rules (allowed and rejected cases, symlink escapes), the scanner, quota parsing and guard, fence,

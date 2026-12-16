@@ -35,6 +35,8 @@ fn usage(state: &Path) {
 
 struct Fake {
     state: PathBuf,
+    data_dir: PathBuf,
+    log_file: Option<PathBuf>,
     rx: Receiver<Option<Value>>,
     cwd: PathBuf,
     next: i64,
@@ -159,7 +161,7 @@ impl Fake {
     }
 }
 
-fn acp(state: PathBuf) {
+fn acp(state: PathBuf, data_dir: PathBuf, log_file: Option<PathBuf>) {
     let (tx, rx) = channel();
     thread::spawn(move || {
         for l in std::io::stdin().lock().lines() {
@@ -173,7 +175,7 @@ fn acp(state: PathBuf) {
         let _ = tx.send(None);
     });
     let _ = fs::create_dir_all(state.join("sessions"));
-    let mut f = Fake { state: state.clone(), rx, cwd: std::env::current_dir().unwrap_or_default(), next: 0, cancelled: false };
+    let mut f = Fake { state: state.clone(), data_dir, log_file, rx, cwd: std::env::current_dir().unwrap_or_default(), next: 0, cancelled: false };
     let mut counter = 0u32;
     loop {
         let m = match f.rx.recv() {
@@ -190,6 +192,14 @@ fn acp(state: PathBuf) {
                 counter += 1;
                 let sid = format!("fake-{}-{}", std::process::id(), counter);
                 let _ = fs::write(state.join("sessions").join(&sid), params.str_of("cwd").unwrap_or(""));
+                // what the real agy leaves behind: a conversation db and a brain directory in its data dir
+                let _ = fs::create_dir_all(f.data_dir.join("conversations"));
+                let _ = fs::write(f.data_dir.join("conversations").join(format!("{}.db", sid)), vec![b'x'; 2048]);
+                let _ = fs::create_dir_all(f.data_dir.join("brain").join(&sid));
+                let _ = fs::write(f.data_dir.join("brain").join(&sid).join("notes.md"), "notes");
+                if let Some(l) = &f.log_file {
+                    let _ = fs::write(l, format!("fake agy log, session {}\n", sid));
+                }
                 reply(Value::obj().with("sessionId", sid.as_str()));
             }
             "session/load" => {
@@ -225,14 +235,57 @@ fn acp(state: PathBuf) {
     }
 }
 
+/// `agy conversations clean [--dry-run|--yes] [--] ID...`: deletes only the named ids, only in the CLI store.
+fn conversations(args: &[&str], cli_dir: &Path) {
+    if args.first() != Some(&"clean") {
+        println!("Saved conversations: 0");
+        return;
+    }
+    let dry = args.contains(&"--dry-run");
+    let ids: Vec<&&str> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
+    if ids.is_empty() {
+        println!("No conversations matched.");
+        return;
+    }
+    let mut lf = fs::OpenOptions::new().create(true).append(true).open(cli_dir.join("clean.log")).ok();
+    for id in ids {
+        let db = cli_dir.join("conversations").join(format!("{}.db", id));
+        if !db.exists() {
+            eprintln!("Error: conversation \"{}\" not found", id); // like the real agy
+            std::process::exit(1);
+        }
+        if dry {
+            println!("Would delete 1 conversation: {}", id);
+        } else {
+            let _ = fs::remove_file(&db); // like the real agy, the brain dir is left behind
+            println!("Deleted 1 conversation: {}", id);
+            if let Some(f) = lf.as_mut() {
+                let _ = writeln!(f, "{}", id);
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut state = std::env::temp_dir().join("fake_agy_state");
     let mut rest: Vec<&str> = Vec::new();
+    let mut app_dir = "antigravity-cli".to_string();
+    let mut gemini_dir = std::env::var("FAKE_GEMINI_DIR").map(PathBuf::from).unwrap_or_else(|_| state.join("gemini"));
+    let mut log_file: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--state" && i + 1 < args.len() {
             state = PathBuf::from(&args[i + 1]);
+            i += 2;
+        } else if args[i] == "--app-data-dir" && i + 1 < args.len() {
+            app_dir = args[i + 1].clone();
+            i += 2;
+        } else if args[i] == "--gemini-dir" && i + 1 < args.len() {
+            gemini_dir = PathBuf::from(&args[i + 1]);
+            i += 2;
+        } else if args[i] == "--log-file" && i + 1 < args.len() {
+            log_file = Some(PathBuf::from(&args[i + 1]));
             i += 2;
         } else {
             rest.push(&args[i]);
@@ -242,7 +295,12 @@ fn main() {
     let _ = fs::create_dir_all(&state);
     match rest.first().copied() {
         Some("usage") => usage(&state),
-        Some("acp") => acp(state),
+        Some("acp") => {
+            let mut lf = fs::OpenOptions::new().create(true).append(true).open(state.join("args.log")).unwrap();
+            let _ = writeln!(lf, "{}", args.join(" "));
+            acp(state, gemini_dir.join(&app_dir), log_file)
+        }
+        Some("conversations") => conversations(&rest[1..], &gemini_dir.join("antigravity-cli")),
         _ => {
             eprintln!("fake_agy: unsupported arguments");
             std::process::exit(2);

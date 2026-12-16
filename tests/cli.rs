@@ -113,3 +113,29 @@ fn check_subcommand_verifies_citations() {
     assert_eq!(o.status.code(), Some(1));
     assert!(out(&o).contains("INVALID"));
 }
+
+#[test]
+fn gc_agy_sessions_is_a_dry_run_until_yes() {
+    let e = Env::new();
+    let o = cli(&e, &["run", "--prompt", "hello", "--quiet"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let o = cli(&e, &["show", out(&cli(&e, &["list"])).split_whitespace().next().unwrap()]);
+    assert!(out(&o).contains("agy: session fake-") && out(&o).contains("in `antigravity-cli`"), "{}", out(&o));
+    let o = cli(&e, &["gc", "--agy-sessions"]);
+    assert!(out(&o).contains("would clean") && out(&o).contains("dry run: add --yes"), "{}", out(&o));
+    let o = cli(&e, &["gc", "--agy-sessions", "--yes"]);
+    assert!(out(&o).contains("cleaned"), "{}", out(&o));
+    let o = cli(&e, &["gc", "--agy-sessions", "--yes"]);
+    assert!(out(&o).contains("no agy conversations of ours to clean"), "{}", out(&o));
+    let o = cli(&e, &["show", out(&cli(&e, &["list"])).split_whitespace().next().unwrap()]);
+    assert!(out(&o).contains("(cleaned)"), "{}", out(&o));
+}
+
+#[test]
+fn app_dir_flag_reaches_agy() {
+    let e = Env::new();
+    let o = cli(&e, &["run", "--prompt", "hello", "--app-dir", "antigravity", "--quiet"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let args = std::fs::read_to_string(e.state.join("args.log")).unwrap();
+    assert!(args.contains("--app-data-dir antigravity"), "{}", args);
+}
