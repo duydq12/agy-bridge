@@ -36,7 +36,7 @@ and the `agy` CLI. agy needs its **own sign-in inside the box** (once): see [Fir
 ### As a Claude Code plugin
 
 ```text
-/plugin marketplace add OWNER/agy-bridge   # OWNER = the GitHub account that hosts this repository
+/plugin marketplace add duydq12/agy-bridge
 /plugin install agy-bridge@agy-bridge
 ```
 
