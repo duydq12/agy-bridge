@@ -251,3 +251,7 @@ The output and my assessment of its three findings (all real edge cases, low sev
 Kept as ideas: persisted runs by id, resume (`follow`), nonce-fenced output, council, quota-aware refusal, a run monitor (`list`). Not taken:
 default permission bypass, silent model failover, background daemon, anything that touches agy credentials. Not implemented: steering a
 running turn (`steer`) and a live TUI monitor.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

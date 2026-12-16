@@ -2,5 +2,13 @@
   "name": "agy-bridge",
   "version": "0.1.0",
   "description": "Use Antigravity (agy, Gemini 4) as a second reviewer from Claude Code: permission-checked ACP jobs, run store, quota guard and MCP tools.",
-  "keywords": ["antigravity", "agy", "gemini", "code-review", "mcp", "acp"]
+  "keywords": [
+    "antigravity",
+    "agy",
+    "gemini",
+    "code-review",
+    "mcp",
+    "acp"
+  ],
+  "license": "MIT"
 }
