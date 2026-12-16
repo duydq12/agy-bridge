@@ -15,6 +15,9 @@ second reviewer, without ever disabling agy's permission system.
 
 No third-party crates, no npm, no Python at runtime. `cargo build --release` is all it takes.
 
+> **Status (v0.1).** Review mode only: agy works in a read-only throwaway checkout and writes one output file. Letting agy write and
+> run its own verification code is not part of this release.
+
 ## When to use it
 
 Measured on 2026-12-16 (see [docs/findings](docs/findings)): as a second reviewer of decision logic or a small diff, agy
@@ -25,6 +28,19 @@ under ~60 KB. Work a script can check should stay a script. **agy output is data
 ## Install
 
 Requirements: Rust (stable, 1.89+ for `File::lock`), `git`, `tar`, and the `agy` CLI signed in as you.
+
+### As a Claude Code plugin
+
+```text
+/plugin marketplace add OWNER/REPO        # the GitHub path of this repository
+/plugin install agy-bridge@agy-bridge
+```
+
+The plugin starts `scripts/run-mcp.sh`, which builds the binary once on first start (`cargo build --release`, about 15 s, std
+only) and then runs `claude-agy mcp`. It adds the MCP server `agy` and the skill `agy-review`. Reconnect with `/mcp` if the
+first start timed out while building. To try it without installing: `claude --plugin-dir /ABSOLUTE/PATH/claude-agy`.
+
+### As a plain binary
 
 ```sh
 cargo build --release
@@ -172,16 +188,17 @@ must lie inside the repo. `agy_result` returns a short summary, the check result
 Register it (pick one):
 
 ```sh
-# project scope, writes .mcp.json
-claude mcp add --scope project claude-agy -- /ABSOLUTE/PATH/claude-agy/target/release/claude-agy mcp
+# as a plugin (see Install): tools are named mcp__plugin_agy-bridge_agy__agy_run, ...
+/plugin install agy-bridge@agy-bridge
 
-# as a plugin: this repository is a plugin (.claude-plugin/plugin.json, .mcp.json, skills/agy-review)
-claude --plugin-dir /ABSOLUTE/PATH/claude-agy
+# without the plugin, project scope, writes .mcp.json: tools are named mcp__claude-agy__agy_run, ...
+claude mcp add --scope project claude-agy -- /ABSOLUTE/PATH/claude-agy/target/release/claude-agy mcp
 ```
 
 or copy [examples/mcp.json](examples/mcp.json). A sensible permission split is in
-[examples/claude-settings.json](examples/claude-settings.json): reading is allowed, starting jobs asks. The skill
-`skills/agy-review` tells Claude when and how to use the tools.
+[examples/claude-settings.json](examples/claude-settings.json) (plain MCP) and
+[examples/claude-settings.plugin.json](examples/claude-settings.plugin.json) (plugin): reading is allowed, starting jobs asks.
+The skill `agy-review` tells Claude when and how to use the tools.
 
 ## Safety model
 

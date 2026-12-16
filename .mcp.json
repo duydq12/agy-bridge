@@ -1,8 +1,7 @@
 {
   "mcpServers": {
-    "claude-agy": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/target/release/claude-agy",
-      "args": ["mcp"]
+    "agy": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run-mcp.sh"
     }
   }
 }

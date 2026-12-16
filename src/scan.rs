@@ -366,8 +366,8 @@ mod redact_tests {
 
     #[test]
     fn replaces_email_token_home_and_bearer() {
-        let t = "user jane.doe@corp.io at /home/duydq/x with ghp_abcdefghijklmnopqrstuvwxyz0123456789 and Authorization: Bearer abcdefghijklmnop1234 and key AKIAABCDEFGHIJKLMNOP";
-        let (r, n) = redact(t, "/home/duydq");
+        let t = "user jane.doe@corp.io at /home/alice/x with ghp_abcdefghijklmnopqrstuvwxyz0123456789 and Authorization: Bearer abcdefghijklmnop1234 and key AKIAABCDEFGHIJKLMNOP";
+        let (r, n) = redact(t, "/home/alice");
         assert_eq!(r, "user [email] at ~/x with [token] and Authorization: Bearer [token] and key [token]");
         assert_eq!(n, 5);
     }
@@ -375,7 +375,7 @@ mod redact_tests {
     #[test]
     fn clean_text_is_unchanged() {
         let t = "I1216 17:10:28.489985 1 serve.go:30] Starting ACP server (pid 789018)\n    indented { \"a\": 1 }\n\n";
-        assert_eq!(redact(t, "/home/duydq"), (t.to_string(), 0));
+        assert_eq!(redact(t, "/home/alice"), (t.to_string(), 0));
         // a short home like "/" must not mangle every slash
         assert_eq!(redact("a/b/c", "/").0, "a/b/c");
         assert_eq!(redact("noreply@anthropic.com", "").1, 0, "safe addresses are kept");

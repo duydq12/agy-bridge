@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_agy-bridge_agy__agy_usage",
+      "mcp__plugin_agy-bridge_agy__agy_list",
+      "mcp__plugin_agy-bridge_agy__agy_wait",
+      "mcp__plugin_agy-bridge_agy__agy_result",
+      "mcp__plugin_agy-bridge_agy__agy_logs"
+    ],
+    "ask": [
+      "mcp__plugin_agy-bridge_agy__agy_run",
+      "mcp__plugin_agy-bridge_agy__agy_follow",
+      "mcp__plugin_agy-bridge_agy__agy_council",
+      "mcp__plugin_agy-bridge_agy__agy_cancel"
+    ]
+  }
+}

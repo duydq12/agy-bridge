@@ -268,11 +268,11 @@ not json"#;
 
     #[test]
     fn redaction_is_applied_on_request_only() {
-        let raw = "I1216 17:10:28.1 1 a.go:1] user jane.doe@corp.io home /home/duydq/x\n";
-        let plain = render(raw, Source::Agy, &Opts::default(), "/home/duydq");
+        let raw = "I1216 17:10:28.1 1 a.go:1] user jane.doe@corp.io home /home/alice/x\n";
+        let plain = render(raw, Source::Agy, &Opts::default(), "/home/alice");
         assert!(plain.text.contains("jane.doe@corp.io") && plain.redactions == 0);
-        let red = render(raw, Source::Agy, &Opts { redact: true, ..Default::default() }, "/home/duydq");
-        assert!(!red.text.contains("jane") && !red.text.contains("duydq") && red.text.contains("[email]") && red.text.contains("~/x"));
+        let red = render(raw, Source::Agy, &Opts { redact: true, ..Default::default() }, "/home/alice");
+        assert!(!red.text.contains("jane") && !red.text.contains("alice") && red.text.contains("[email]") && red.text.contains("~/x"));
         assert_eq!(red.redactions, 2);
     }
 
