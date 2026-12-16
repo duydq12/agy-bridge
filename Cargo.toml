@@ -23,5 +23,9 @@ path = "src/main.rs"
 name = "fake_agy"
 path = "src/bin/fake_agy.rs"
 
+[[bin]]
+name = "fake_bwrap"
+path = "src/bin/fake_bwrap.rs"
+
 [profile.release]
 opt-level = 2

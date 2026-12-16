@@ -32,7 +32,7 @@ Requirements: Rust (stable, 1.89+ for `File::lock`), `git`, `tar`, and the `agy`
 ### As a Claude Code plugin
 
 ```text
-/plugin marketplace add OWNER/REPO        # the GitHub path of this repository
+/plugin marketplace add OWNER/agy-bridge   # OWNER = the GitHub account that hosts this repository
 /plugin install agy-bridge@agy-bridge
 ```
 

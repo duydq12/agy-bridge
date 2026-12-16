@@ -246,3 +246,26 @@ mod tests {
         assert_ne!(random_hex(8), random_hex(8));
     }
 }
+
+/// `Command::output`, retried when the kernel answers ETXTBSY ("text file busy"): a script that was written a moment ago
+/// can still be open for writing in a forked child of another thread, and executing it fails until that child execs.
+pub fn output_retry(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    for i in 0..10u64 {
+        match cmd.output() {
+            Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20 * (i + 1))),
+            r => return r,
+        }
+    }
+    cmd.output()
+}
+
+/// `Command::spawn` with the same retry.
+pub fn spawn_retry(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    for i in 0..10u64 {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20 * (i + 1))),
+            r => return r,
+        }
+    }
+    cmd.spawn()
+}

@@ -3,11 +3,15 @@
 //! ```text
 //! request.json   what the worker must do          meta.json    state, tokens, status, check result
 //! prompt.md      the exact prompt sent to agy     log.ndjson   permission decisions and tool/usage events
-//! out.md         copy of the output file          reply.md     agy's chat reply (fallback output)
+//! out.md         copy of the report agy wrote     reply.md     agy's chat reply (fallback report)
 //! wt/            throwaway export of HEAD         cancel       flag file: worker cancels when it appears
+//! patch.diff     what agy changed (made by us)    receipt.json files, commands run, tree ids
+//! commands.log   every command agy ran + exit     box.sh       how agy was started (mounts)
+//! base.git/      private snapshot repository      agy.log      agy's own log (bound writable into the box)
 //! ```
 
 use crate::json::Value;
+use crate::sandbox;
 use crate::util;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,12 +19,14 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Config {
     pub home: PathBuf,
+    /// The real agy binary (absolute path or a name on PATH). Never run directly: always through the box.
     pub agy_bin: String,
-    /// agy data directory name under the gemini dir (`agy acp --app-data-dir`). None = agy's default (`antigravity-cli`).
-    /// Set it to `antigravity` to make the sessions visible in the Antigravity IDE / VS Code extension.
-    pub agy_app_dir: Option<String>,
-    /// agy's gemini dir (`--gemini-dir`). None = agy's default (`~/.gemini`).
-    pub agy_gemini_dir: Option<PathBuf>,
+    /// `bwrap` (bubblewrap): `CLAUDE_AGY_BWRAP`, else the first one on PATH.
+    pub bwrap: String,
+    /// Login home of the box (agy's own sign-in and sessions, separate from the user's keyring).
+    pub box_home: Option<PathBuf>,
+    /// Read-only toolchain mounts. None = `~/.cargo/bin` and `~/.rustup` when they exist.
+    pub box_ro: Option<Vec<PathBuf>>,
     /// Binary used to spawn the detached worker (defaults to the current executable).
     pub worker_exe: PathBuf,
 }
@@ -31,37 +37,66 @@ impl Config {
         let home = std::env::var("CLAUDE_AGY_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&home_dir).join(".claude-agy"));
         let default_agy = PathBuf::from(&home_dir).join(".gemini/bin/agy");
         let agy_bin = std::env::var("CLAUDE_AGY_BIN").unwrap_or_else(|_| if default_agy.exists() { default_agy.to_string_lossy().into_owned() } else { "agy".into() });
+        let agy_bin = sandbox::which(&agy_bin).unwrap_or(agy_bin);
+        let bwrap = std::env::var("CLAUDE_AGY_BWRAP").ok().filter(|s| !s.is_empty()).or_else(|| sandbox::which("bwrap")).unwrap_or_else(|| "bwrap".into());
         let worker_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("claude-agy"));
-        let agy_app_dir = std::env::var("CLAUDE_AGY_APP_DIR").ok().filter(|s| !s.is_empty());
-        let agy_gemini_dir = std::env::var("CLAUDE_AGY_GEMINI_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
-        Config { home, agy_bin, agy_app_dir, agy_gemini_dir, worker_exe }
+        let box_home = std::env::var("CLAUDE_AGY_BOX_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
+        let box_ro = std::env::var("CLAUDE_AGY_BOX_RO").ok().map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect());
+        Config { home, agy_bin, bwrap, box_home, box_ro, worker_exe }
     }
 
-    pub fn gemini_dir(&self) -> PathBuf {
-        self.agy_gemini_dir.clone().unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".gemini"))
+    pub fn box_home(&self) -> PathBuf {
+        self.box_home.clone().unwrap_or_else(|| self.home.join("box-home"))
     }
 
-    /// Directory where agy keeps conversations / brain / logs for the sessions we create.
+    fn box_ro(&self) -> Vec<PathBuf> {
+        if let Some(v) = &self.box_ro {
+            return v.clone();
+        }
+        let h = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
+        [h.join(".cargo/bin"), h.join(".rustup")].into_iter().filter(|p| p.exists()).collect()
+    }
+
+    /// Directory where agy keeps conversations / brain / logs / sign-in for the sessions we create (inside the box login home).
     pub fn agy_data_dir(&self) -> PathBuf {
-        self.gemini_dir().join(self.agy_app_dir.as_deref().unwrap_or("antigravity-cli"))
+        sandbox::data_dir(&self.box_home())
     }
 
-    /// Extra arguments for `agy acp` that follow the configuration (not the per-run log file).
-    pub fn agy_acp_args(&self) -> Vec<String> {
-        let mut a = Vec::new();
-        if let Some(d) = &self.agy_app_dir {
-            a.push("--app-data-dir".into());
-            a.push(d.clone());
+    pub fn box_cfg(&self, skills: Option<PathBuf>) -> sandbox::BoxCfg {
+        sandbox::BoxCfg {
+            bwrap: self.bwrap.clone(),
+            agy: self.agy_bin.clone(),
+            home: PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())),
+            login_home: self.box_home(),
+            ro: self.box_ro(),
+            skills,
         }
-        if let Some(g) = &self.agy_gemini_dir {
-            a.push("--gemini-dir".into());
-            a.push(g.to_string_lossy().into_owned());
+    }
+
+    /// The script that runs agy in the box without a checkout (usage, login, conversations). Verifies the skills pin.
+    pub fn generic_script(&self) -> Result<PathBuf, String> {
+        sandbox::ensure_login_dirs(&self.box_home())?;
+        let skills = sandbox::skills_dir(&self.home)?;
+        let path = self.home.join("box").join("agy-box.sh");
+        sandbox::write_script(&path, &self.box_cfg(skills), &sandbox::Extra::default())?;
+        Ok(path)
+    }
+
+    /// The script for one run: the generic mounts plus the run's checkout and agy log.
+    pub fn run_script(&self, run_dir: &Path, worktree: &Path) -> Result<PathBuf, String> {
+        sandbox::ensure_login_dirs(&self.box_home())?;
+        let skills = sandbox::skills_dir(&self.home)?;
+        let log = run_dir.join("agy.log");
+        if !log.exists() {
+            fs::write(&log, "").map_err(|e| e.to_string())?;
         }
-        a
+        let path = run_dir.join("box.sh");
+        sandbox::write_script(&path, &self.box_cfg(skills), &sandbox::Extra { worktree: Some(worktree.to_path_buf()), rw_files: vec![log] })?;
+        Ok(path)
     }
 }
 
-pub const TERMINAL: [&str; 6] = ["done", "failed", "cancelled", "timeout", "over_tokens", "over_budget"];
+pub const TERMINAL: [&str; 8] = ["done", "failed", "cancelled", "timeout", "over_tokens", "over_budget", "violation", "too_many_rejections"];
 
 pub fn is_terminal(status: &str) -> bool {
     TERMINAL.contains(&status)
@@ -201,7 +236,7 @@ mod tests {
 
     fn store() -> Store {
         let home = std::env::temp_dir().join(format!("agy_store_{}", util::random_hex(4)));
-        Store::new(Config { home, agy_bin: "agy".into(), agy_app_dir: None, agy_gemini_dir: None, worker_exe: "x".into() })
+        Store::new(Config { home, agy_bin: "agy".into(), bwrap: "bwrap".into(), box_home: None, box_ro: Some(Vec::new()), worker_exe: "x".into() })
     }
 
     #[test]

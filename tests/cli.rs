@@ -5,7 +5,18 @@ use common::Env;
 use std::process::{Command, Output};
 
 fn cli(e: &Env, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_claude-agy")).args(args).arg("--home").arg(&e.store.cfg.home).arg("--agy").arg(&e.shim).current_dir(&e.repo).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_claude-agy"))
+        .args(args)
+        .arg("--home")
+        .arg(&e.store.cfg.home)
+        .arg("--agy")
+        .arg(&e.shim)
+        .env("CLAUDE_AGY_BWRAP", env!("CARGO_BIN_EXE_fake_bwrap"))
+        .env("CLAUDE_AGY_BOX_HOME", e.store.cfg.box_home())
+        .env("CLAUDE_AGY_BOX_RO", "")
+        .current_dir(&e.repo)
+        .output()
+        .unwrap()
 }
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
@@ -35,7 +46,7 @@ fn run_list_show_cycle_with_exit_codes() {
     assert!(out(&o).contains("[done]"));
     let id = out(&o).split_whitespace().next().unwrap().to_string();
     let o = cli(&e, &["show", &id, "--out"]);
-    assert!(out(&o).contains("# Review") && out(&o).contains("src/a.rs:1"));
+    assert!(out(&o).contains("# Report") && out(&o).contains("src/a.rs:1"));
     let o = cli(&e, &["show", &id, "--json"]);
     let v = claude_agy::json::Value::parse(&out(&o)).unwrap();
     assert_eq!(v.str_of("task_id"), Some("T-7"));
@@ -132,15 +143,6 @@ fn gc_agy_sessions_is_a_dry_run_until_yes() {
 }
 
 #[test]
-fn app_dir_flag_reaches_agy() {
-    let e = Env::new();
-    let o = cli(&e, &["run", "--prompt", "hello", "--app-dir", "antigravity", "--quiet"]);
-    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    let args = std::fs::read_to_string(e.state.join("args.log")).unwrap();
-    assert!(args.contains("--app-data-dir antigravity"), "{}", args);
-}
-
-#[test]
 fn logs_command_sources_filters_and_errors() {
     let e = Env::new();
     let o = cli(&e, &["run", "--prompt", "hello\nFAKE: cite=src/a.rs:1", "--quiet"]);
@@ -169,7 +171,7 @@ fn logs_command_sources_filters_and_errors() {
     assert_eq!(out(&o).trim().lines().count(), 1);
 
     let o = cli(&e, &["logs", &id, "--source", "events"]);
-    assert!(out(&o).contains("ALLOW execute [read-only pipeline]") && out(&o).contains("context 1234 tokens") && out(&o).contains("stop end_turn"), "{}", out(&o));
+    assert!(out(&o).contains("ALLOW execute [command allowed]") && out(&o).contains("context 1234 tokens") && out(&o).contains("stop end_turn"), "{}", out(&o));
     let o = cli(&e, &["logs", &id, "--source", "stderr"]);
     assert_eq!(o.status.code(), Some(0));
     let o = cli(&e, &["logs", &id, "--source", "nope"]);

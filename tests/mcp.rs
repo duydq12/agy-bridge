@@ -23,6 +23,9 @@ impl Mcp {
             .arg(&e.store.cfg.home)
             .arg("--agy")
             .arg(&e.shim)
+            .env("CLAUDE_AGY_BWRAP", env!("CARGO_BIN_EXE_fake_bwrap"))
+            .env("CLAUDE_AGY_BOX_HOME", e.store.cfg.box_home())
+            .env("CLAUDE_AGY_BOX_RO", "")
             .current_dir(&e.repo)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -137,7 +140,7 @@ fn tools_list_has_schemas() {
     let r = m.call("tools/list", Value::obj());
     let tools = r.path(&["result", "tools"]).and_then(|t| t.as_arr()).unwrap().clone();
     let names: Vec<&str> = tools.iter().map(|t| t.str_of("name").unwrap()).collect();
-    for want in ["agy_run", "agy_wait", "agy_result", "agy_list", "agy_cancel", "agy_follow", "agy_council", "agy_usage", "agy_logs"] {
+    for want in ["agy_run", "agy_verify", "agy_wait", "agy_result", "agy_list", "agy_cancel", "agy_follow", "agy_council", "agy_usage", "agy_logs"] {
         assert!(names.contains(&want), "missing {}", want);
     }
     for t in &tools {
@@ -152,23 +155,30 @@ fn tools_list_has_schemas() {
 }
 
 #[test]
-fn full_review_through_the_server() {
+fn full_task_through_the_server() {
     let e = Env::new();
     let mut m = Mcp::start(&e);
     let (usage, err) = m.tool("agy_usage", Value::obj());
     assert!(!err && usage.contains("Gemini Models: weekly 35% left"), "{}", usage);
 
-    let mut a = args("Review src/a.rs\nFAKE: cite=src/a.rs:2 cost=1");
+    let mut a = args("Fix src/a.rs\nFAKE: cite=src/a.rs:2 cost=1 edit=src/a.rs exec=grep~-q~edited~src/a.rs");
     a.set("task_id", "T-1");
     a.set("check", "builtin:cited-lines");
     let (started, err) = m.tool("agy_run", a);
     assert!(!err, "{}", started);
     let id = started.split_whitespace().nth(2).unwrap().to_string();
-    assert!(started.contains("agy_wait"));
+    assert!(started.contains("agy_wait") && started.contains("agy_verify"));
 
     let (status, err) = m.tool("agy_wait", Value::obj().with("id", id.as_str()).with("timeout_s", 60i64));
     assert!(!err);
     assert!(status.contains("[done]") && status.contains("verified=yes") && status.contains("spent=1%") && status.contains("task=T-1"), "{}", status);
+
+    assert!(status.contains("changed=1 files") && status.contains("green_at_final=1") && status.contains("patch="), "{}", status);
+    // the quick check: applies, and what agy already proved is not to be repeated
+    let (v, err) = m.tool("agy_verify", Value::obj().with("id", id.as_str()));
+    assert!(!err && v.contains("applies cleanly") && v.contains("would repeat work"), "{}", v);
+    let (bad, err) = m.tool("agy_verify", Value::obj().with("id", "nope"));
+    assert!(err && bad.contains("not found"), "{}", bad);
 
     let (r1, err) = m.tool("agy_result", Value::obj().with("id", id.as_str()));
     assert!(!err);

@@ -1,11 +1,14 @@
-//! One ACP job: start `agy acp`, open (or load) a session, pick the model, send the prompt, answer every
-//! permission request by rule, and enforce wall time / token cap / quota budget / cancellation.
+//! One ACP job: start `agy acp` (through the box script), open (or load) a session, pick the model, send the prompt, answer
+//! every permission request by rule, record every command agy ran with its exit code and the checkout state right after it,
+//! and enforce wall time / token cap / quota budget / rejection fuse / cancellation.
 
 use crate::acp::{AcpProc, Recv};
 use crate::json::Value;
 use crate::perms::{self, Policy};
 use crate::quota;
+use crate::snap::Snap;
 use crate::util;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -37,6 +40,19 @@ pub struct JobSpec {
     /// How long agy gets to wind down after session/cancel before it is killed.
     pub grace: Duration,
     pub cancel_flag: PathBuf,
+    /// Cancel after this many rejected tool calls (0 = never).
+    pub max_rejects: u64,
+    /// Snapshots of the checkout (a tree id after every command agy ran).
+    pub snap: Option<Snap>,
+}
+
+/// One command agy ran: the exit code it reported and the checkout tree right after it.
+#[derive(Debug, Clone)]
+pub struct CmdRec {
+    pub cmd: String,
+    pub exit: Option<i64>,
+    pub tree: Option<String>,
+    pub at: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -62,6 +78,7 @@ pub struct JobOutcome {
     pub rejected: u64,
     pub reply: String,
     pub seconds: f64,
+    pub commands: Vec<CmdRec>,
 }
 
 enum Stop {
@@ -86,6 +103,9 @@ struct Runner<'a> {
     poll_stop: Arc<AtomicBool>,
     weekly_now: Option<u32>,
     last_progress: Instant,
+    exec_cmds: HashMap<String, String>,
+    done_cmds: HashSet<String>,
+    commands: Vec<CmdRec>,
 }
 
 const REPLY_CAP: usize = 2_000_000;
@@ -191,11 +211,40 @@ impl<'a> Runner<'a> {
         let _ = self.agy.respond(id, result);
         if d.allow {
             self.p.allowed += 1;
+            if kind == "execute" {
+                let cid = tool.str_of("toolCallId").unwrap_or("").to_string();
+                let cmd = ["CommandLine", "commandLine", "command", "cmd"].iter().find_map(|k| raw.str_of(k)).unwrap_or("").to_string();
+                if !cid.is_empty() {
+                    self.exec_cmds.insert(cid, cmd);
+                }
+            }
         } else {
             self.p.rejected += 1;
         }
         let shown = util::truncate_chars(&raw.to_json(), 600);
         self.log(Value::obj().with("decision", if d.allow { "allow" } else { "reject" }).with("why", d.reason).with("kind", kind).with("input", shown));
+        if !d.allow && self.spec.max_rejects > 0 && self.p.rejected >= self.spec.max_rejects {
+            self.request_cancel("too_many_rejections");
+        }
+    }
+
+    /// A command agy was allowed to run has finished: note its exit code and snapshot the checkout.
+    fn record_command(&mut self, u: &Value) {
+        let cid = u.str_of("toolCallId").unwrap_or("").to_string();
+        if self.done_cmds.contains(&cid) {
+            return;
+        }
+        let Some(cmd) = self.exec_cmds.get(&cid).cloned() else { return };
+        self.done_cmds.insert(cid);
+        let exit = u.path(&["rawOutput", "exit_code"]).and_then(|v| v.as_i64()).or_else(|| {
+            let out = u.path(&["rawOutput", "output"]).and_then(|v| v.as_str())?;
+            let rest = out.split("exited with code ").nth(1)?;
+            rest.split(|c: char| !(c.is_ascii_digit() || c == '-')).next()?.parse().ok()
+        });
+        let tree = self.spec.snap.as_ref().and_then(|s| s.tree().ok());
+        if self.commands.len() < 500 {
+            self.commands.push(CmdRec { cmd: util::truncate_chars(&cmd, 2000), exit, tree, at: (self.t0.elapsed().as_secs_f64() * 10.0).round() / 10.0 });
+        }
     }
 
     fn handle_update(&mut self, m: &Value) {
@@ -212,6 +261,9 @@ impl<'a> Runner<'a> {
                     self.seen_calls.push(key);
                     if k == "tool_call" {
                         self.p.tool_calls += 1;
+                    }
+                    if k == "tool_call_update" && matches!(status.as_str(), "completed" | "failed") {
+                        self.record_command(u);
                     }
                     let title = util::truncate_chars(u.str_of("title").unwrap_or(""), 160);
                     self.log(Value::obj().with("tool", u.str_of("kind").unwrap_or("")).with("status", status).with("title", title));
@@ -304,6 +356,9 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
         poll_stop: Arc::new(AtomicBool::new(false)),
         weekly_now: None,
         last_progress: Instant::now(),
+        exec_cmds: HashMap::new(),
+        done_cmds: HashSet::new(),
+        commands: Vec::new(),
     };
     r.start_poller();
     let res = drive(&mut r, on_progress);
@@ -316,6 +371,7 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
     out.allowed = r.p.allowed;
     out.rejected = r.p.rejected;
     out.reply = std::mem::take(&mut r.reply);
+    out.commands = std::mem::take(&mut r.commands);
     match res {
         Ok((stop, total)) => {
             out.stop_reason = stop;

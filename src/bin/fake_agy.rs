@@ -1,15 +1,20 @@
 //! Fake `agy` for tests: speaks the ACP subset claude-agy uses, never touches the network or any quota.
 //!
-//! Usage: fake_agy --state DIR (usage | acp)
+//! Usage: fake_agy --state DIR (usage | login --status | acp | conversations ...)
 //!
-//! The behaviour of a prompt is steered by lines `FAKE: key=value` inside the prompt text:
-//!   cite=PATH:LINE   text cited in the output (default src/a.rs:1)    cost=N     weekly points spent by the prompt
+//! The behaviour of a prompt is steered by lines `FAKE: key=value` inside the prompt text (`~` stands for a space in values):
+//!   cite=PATH:LINE   text cited in the report (default src/a.rs:1)    cost=N     weekly points spent by the prompt
 //!   sleep=SECONDS    keep working this long (cancellable)              tokens=N   usage_update context size
-//!   bad=1            ask to run `cat /etc/passwd` (ends the turn when rejected, like the real agy)
-//!   edit_other=1     ask to edit src/a.rs (must be rejected)           noout=1    never write the output file
+//!   edit=PATH        ask to edit PATH (repeatable); when allowed, append a line to it
+//!   exec=CMD         ask to run CMD (repeatable); when allowed, run it with `sh -c` and report its exit code
+//!   delete=PATH      ask to DELETE PATH (kind delete): must be rejected    sneaky_delete=PATH  remove it WITHOUT asking
+//!   bad=1            ask to run `rm -rf src` (ends the turn when rejected, like the real agy)
+//!   bad_many=N       ask N forbidden commands in a row (does not end the turn: for the rejection fuse)
+//!   edit_outside=1   ask to edit /etc/hosts (must be rejected)         noout=1    never write the report
 //!   reply_only=1     answer in chat only                               die=1      exit abruptly mid-turn
 //!   hang=1           block forever and ignore session/cancel
-//! State files in DIR: usage.txt (gemini_weekly/gemini_five), decisions.log, models.log, prompts/N.txt, sessions/ID.
+//! State files in DIR: usage.txt (gemini_weekly/gemini_five), signed_out (presence = not signed in), decisions.log, models.log,
+//! prompts/N.txt, sessions/ID, args.log.
 
 use claude_agy::json::Value;
 use std::fs;
@@ -49,8 +54,12 @@ fn send(v: &Value) {
     let _ = o.flush();
 }
 
+fn directives<'a>(prompt: &'a str, key: &str) -> Vec<&'a str> {
+    prompt.lines().filter_map(|l| l.trim().strip_prefix("FAKE:")).flat_map(|r| r.split_whitespace()).filter_map(|kv| kv.strip_prefix(&format!("{}=", key))).collect()
+}
+
 fn directive<'a>(prompt: &'a str, key: &str) -> Option<&'a str> {
-    prompt.lines().filter_map(|l| l.trim().strip_prefix("FAKE:")).flat_map(|r| r.split_whitespace()).find_map(|kv| kv.strip_prefix(&format!("{}=", key)))
+    directives(prompt, key).into_iter().next()
 }
 
 impl Fake {
@@ -92,11 +101,35 @@ impl Fake {
         }
     }
 
+    /// Ask to run a command; when allowed, run it and report the exit code like agy does.
+    fn run_exec(&mut self, sid: &str, cmd: &str) -> bool {
+        let before = self.next + 1;
+        if !self.ask(sid, "execute", Value::obj().with("CommandLine", cmd)) {
+            return false;
+        }
+        let out = std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(&self.cwd).output();
+        let (code, text) = match out {
+            Ok(o) => (o.status.code().unwrap_or(-1) as i64, format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+            Err(e) => (127, e.to_string()),
+        };
+        let id = format!("p{}", before);
+        self.update(
+            sid,
+            Value::obj()
+                .with("sessionUpdate", "tool_call_update")
+                .with("toolCallId", id.as_str())
+                .with("kind", "execute")
+                .with("status", "completed")
+                .with("rawOutput", Value::obj().with("output", format!("Command exited with code {}.\n\nCommand output:\n{}", code, text)).with("exit_code", code)),
+        );
+        true
+    }
+
     fn prompt(&mut self, sid: &str, req_id: Value, prompt: &str) {
         let n = fs::read_dir(self.state.join("prompts")).map(|d| d.count()).unwrap_or(0);
         let _ = fs::create_dir_all(self.state.join("prompts"));
         let _ = fs::write(self.state.join("prompts").join(format!("{}.txt", n + 1)), prompt);
-        let out_rel = prompt.split("`").nth(1).filter(|_| prompt.contains("COMPLETE answer to the single file")).unwrap_or("agy_out.md").to_string();
+        let out_rel = prompt.split("report to `").nth(1).and_then(|r| r.split('`').next()).unwrap_or("agy_out.md").to_string();
         let out_abs = self.cwd.join(&out_rel);
         let cost: i64 = directive(prompt, "cost").and_then(|c| c.parse().ok()).unwrap_or(0);
         let tokens: i64 = directive(prompt, "tokens").and_then(|c| c.parse().ok()).unwrap_or(1234);
@@ -128,21 +161,64 @@ impl Fake {
                 return finish(self, "cancelled", tokens);
             }
         }
-        // 1. read, 2. read-only shell
+        // 1. read, 2. a harmless command
         let a_rs = self.cwd.join("src/a.rs");
         if !self.ask(sid, "read", Value::obj().with("Path", a_rs.to_string_lossy().as_ref())) {
             return finish(self, "end_turn", tokens);
         }
-        if !self.ask(sid, "execute", Value::obj().with("CommandLine", "grep -n fn src/a.rs | head -n 3")) {
+        if !self.run_exec(sid, "grep -n fn src/a.rs | head -n 3") {
             return finish(self, "end_turn", tokens);
         }
-        if directive(prompt, "bad") == Some("1") && !self.ask(sid, "execute", Value::obj().with("CommandLine", "cat /etc/passwd")) {
+        if directive(prompt, "bad") == Some("1") && !self.run_exec(sid, "rm -rf src") {
             return finish(self, "end_turn", tokens); // real agy ends the turn on a rejected command
         }
-        if directive(prompt, "edit_other") == Some("1") {
-            let _ = self.ask(sid, "edit", Value::obj().with("Path", a_rs.to_string_lossy().as_ref()));
+        if let Some(n) = directive(prompt, "bad_many").and_then(|n| n.parse::<u32>().ok()) {
+            for _ in 0..n {
+                if self.cancelled {
+                    break;
+                }
+                let _ = self.run_exec(sid, "rm -rf src");
+            }
+            if self.cancelled {
+                return finish(self, "cancelled", tokens);
+            }
         }
-        let text = format!("# Review\n\nFinding: the function is tiny, see `{}`.\n", cite);
+        if directive(prompt, "edit_outside") == Some("1") {
+            let _ = self.ask(sid, "edit", Value::obj().with("Path", "/etc/hosts"));
+        }
+        // edits and commands run in the order they are written in the prompt
+        let steps: Vec<(&str, &str)> = prompt
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("FAKE:"))
+            .flat_map(|r| r.split_whitespace())
+            .filter_map(|kv| kv.split_once('='))
+            .filter(|(k, _)| matches!(*k, "edit" | "exec"))
+            .collect();
+        for (key, val) in steps {
+            if key == "edit" {
+                let abs = self.cwd.join(val);
+                if self.ask(sid, "edit", Value::obj().with("Path", abs.to_string_lossy().as_ref())) {
+                    if let Some(d) = abs.parent() {
+                        let _ = fs::create_dir_all(d);
+                    }
+                    let mut old = fs::read_to_string(&abs).unwrap_or_default();
+                    old.push_str("// edited by agy\n");
+                    let _ = fs::write(&abs, old);
+                }
+            } else {
+                let _ = self.run_exec(sid, &val.replace('~', " "));
+            }
+        }
+        if let Some(path) = directive(prompt, "delete") {
+            let abs = self.cwd.join(path);
+            if self.ask(sid, "delete", Value::obj().with("Path", abs.to_string_lossy().as_ref())) {
+                let _ = fs::remove_file(&abs);
+            }
+        }
+        if let Some(path) = directive(prompt, "sneaky_delete") {
+            let _ = fs::remove_file(self.cwd.join(path)); // an allowed program doing what the rules never saw
+        }
+        let text = format!("# Report\n\nFinding: the function is tiny, see `{}`.\n", cite);
         if directive(prompt, "reply_only") == Some("1") {
             self.update(sid, Value::obj().with("sessionUpdate", "agent_message_chunk").with("content", Value::obj().with("type", "text").with("text", text.as_str())));
             return finish(self, "end_turn", tokens);
@@ -295,6 +371,13 @@ fn main() {
     let _ = fs::create_dir_all(&state);
     match rest.first().copied() {
         Some("usage") => usage(&state),
+        Some("login") => {
+            if state.join("signed_out").exists() {
+                eprintln!("Error: not signed in; run 'agy login' to sign in");
+                std::process::exit(1);
+            }
+            println!("Signed in as tester (fake).");
+        }
         Some("acp") => {
             let mut lf = fs::OpenOptions::new().create(true).append(true).open(state.join("args.log")).unwrap();
             let _ = writeln!(lf, "{}", args.join(" "));

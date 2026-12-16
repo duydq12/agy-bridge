@@ -106,11 +106,7 @@ fn strip_ansi(s: &str) -> String {
 
 /// Run `agy usage` (stdout only; the spinner goes to stderr).
 pub fn read_usage(agy_bin: &str) -> Result<Usage, String> {
-    let out = Command::new(agy_bin)
-        .arg("usage")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    let out = crate::util::output_retry(Command::new(agy_bin).arg("usage").stdin(Stdio::null()).stderr(Stdio::null()))
         .map_err(|e| format!("cannot run `{} usage`: {}", agy_bin, e))?;
     let u = parse_usage(&String::from_utf8_lossy(&out.stdout));
     if u.groups.is_empty() {

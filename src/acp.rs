@@ -25,15 +25,9 @@ pub struct AcpProc {
 impl AcpProc {
     pub fn spawn(agy_bin: &str, extra_args: &[String], cwd: &Path, stderr_path: &Path) -> Result<AcpProc, String> {
         let stderr = OpenOptions::new().create(true).append(true).open(stderr_path).map_err(|e| format!("cannot open {}: {}", stderr_path.display(), e))?;
-        let mut child = Command::new(agy_bin)
-            .arg("acp")
-            .args(extra_args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::from(stderr))
-            .spawn()
-            .map_err(|e| format!("cannot start `{} acp`: {}", agy_bin, e))?;
+        let mut cmd = Command::new(agy_bin);
+        cmd.arg("acp").args(extra_args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(stderr));
+        let mut child = crate::util::spawn_retry(&mut cmd).map_err(|e| format!("cannot start `{} acp`: {}", agy_bin, e))?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stdin = child.stdin.take();
         let (tx, rx) = channel();

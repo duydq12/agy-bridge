@@ -6,6 +6,7 @@ use crate::json::Value;
 use crate::logs;
 use crate::mcp;
 use crate::quota;
+use crate::sandbox;
 use crate::store::{self, Config, Store};
 use crate::util;
 use std::collections::HashMap;
@@ -15,12 +16,14 @@ use std::time::Duration;
 
 const BOOL_FLAGS: [&str; 15] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
 
-const HELP: &str = "claude-agy: bridge between Claude Code and Antigravity (agy)
+const HELP: &str = "claude-agy: delegate coding tasks from Claude Code to Antigravity (agy) inside a box
 
 USAGE
   claude-agy run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
                      [--input FILE]... [--path P]... [--out-name NAME] [--check CMD] [--max-tokens N] [--timeout S]
-                     [--budget PCT] [--min-weekly PCT] [--max-input-kb KB] [--allow-spend] [--allow-hits] [--no-wait] [--json]
+                     [--budget PCT] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N] [--allow-spend] [--allow-hits]
+                     [--no-wait] [--json]
+  claude-agy verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
   claude-agy list    [--task ID] [--limit N] [--json]
   claude-agy show    RUN_ID [--out] [--full] [--json]
   claude-agy wait    ID [--timeout S]               (run id or council id)
@@ -29,20 +32,25 @@ USAGE
   claude-agy follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]
   claude-agy council --models a,b[,c] (same options as run)
   claude-agy usage   [--json]
-  claude-agy gc      [--older-than DAYS] [--runs]   (remove worktrees, or whole runs)
-  claude-agy gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy-side conversations WE created; dry run without --yes)
+  claude-agy box login      (sign agy in INSIDE the box, once: separate from your keyring)
+  claude-agy box check|show (is the box ready? print exactly how agy is started)
+  claude-agy skills list|pin (the hash-pinned skills allowlist: by default agy sees none of your skills or plugins)
+  claude-agy gc      [--older-than DAYS] [--runs]   (remove checkouts, or whole runs)
+  claude-agy gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy conversations WE created; dry run without --yes)
   claude-agy mcp                                    (MCP server on stdio)
   claude-agy check cited-lines [--file OUT] [--root DIR]
   claude-agy help
 
-GLOBAL  --home DIR (store, default ~/.claude-agy)   --agy PATH (agy binary)
-        --app-dir NAME   agy data dir for new sessions (`antigravity` = visible in the Antigravity IDE / VS Code extension;
-                         default agy's own CLI store `antigravity-cli`)   --gemini-dir DIR (default ~/.gemini)
-ENV     CLAUDE_AGY_HOME, CLAUDE_AGY_BIN, CLAUDE_AGY_APP_DIR, CLAUDE_AGY_GEMINI_DIR
+GLOBAL  --home DIR (store, default ~/.claude-agy)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
+ENV     CLAUDE_AGY_HOME, CLAUDE_AGY_BIN, CLAUDE_AGY_BWRAP, CLAUDE_AGY_BOX_HOME, CLAUDE_AGY_BOX_RO (read-only toolchain
+        mounts, colon separated; default ~/.cargo/bin and ~/.rustup)
 
+agy runs in a throwaway checkout of HEAD inside a bubblewrap box (empty $HOME, cleared environment, only the checkout
+writable, network open). It may edit, run commands and tests. It may never delete, move or touch anything outside the
+checkout; a deleted tracked file voids the run. The result is patch.diff + receipt.json + commands.log + a report.
 --check runs in the run's checkout with AGY_OUT, AGY_RUN_ID, AGY_RUN_DIR, AGY_WORKTREE, AGY_REPO set.
   `builtin:cited-lines` verifies that every cited path:line exists.
-Exit status of run/follow: 0 done (and check passed), 3 done but check failed, 1 anything else.
+Exit status of run/follow: 0 done (and check passed), 3 done but check failed, 1 anything else (incl. violation).
 ";
 
 struct Args {
@@ -142,6 +150,9 @@ fn run_options(a: &Args, need_prompt: bool) -> Result<RunOptions, String> {
     if let Some(n) = a.num::<u64>("max-input-kb")? {
         o.max_input_kb = n;
     }
+    if let Some(n) = a.num::<u64>("max-rejects")? {
+        o.max_rejects = n;
+    }
     if let Some(n) = a.num::<u64>("poll")? {
         o.poll_s = n;
     }
@@ -191,6 +202,11 @@ fn print_meta(m: &Value, json: bool) {
                 println!("warning: {}", x.as_str().unwrap_or(""));
             }
         }
+        if let Some(v) = m.get("violations").and_then(|v| v.as_arr()) {
+            for x in v {
+                println!("VIOLATION: {}", x.as_str().unwrap_or(""));
+            }
+        }
         if let Some(d) = m.get("agy_data") {
             println!(
                 "agy: session {} in `{}`{}, {} KB, log {}",
@@ -227,11 +243,8 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
     if let Some(b) = a.get("agy") {
         cfg.agy_bin = b.clone();
     }
-    if let Some(d) = a.get("app-dir") {
-        cfg.agy_app_dir = Some(d.clone());
-    }
-    if let Some(d) = a.get("gemini-dir") {
-        cfg.agy_gemini_dir = Some(PathBuf::from(d));
+    if let Some(d) = a.get("box-home") {
+        cfg.box_home = Some(PathBuf::from(d));
     }
     let store = Store::new(cfg);
     let json = a.flag("json");
@@ -361,7 +374,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         "usage" => {
-            let u = quota::read_usage(&store.cfg.agy_bin)?;
+            let u = quota::read_usage(&store.cfg.generic_script()?.to_string_lossy())?;
             if json {
                 println!("{}", u.to_value().pretty());
             } else {
@@ -398,6 +411,51 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
             println!("removed {} {} ({} KB)", n, if a.flag("runs") { "runs" } else { "worktrees" }, bytes / 1024);
             Ok(0)
         }
+        "verify" => {
+            let id = a.pos.first().ok_or("verify needs a run id")?;
+            let repo = a.get("repo").map(PathBuf::from);
+            let v = core::verify_run(&store, id, repo.as_deref())?;
+            print!("{}", v.text);
+            Ok(if v.ok { 0 } else { 1 })
+        }
+        "box" => match a.pos.first().map(|s| s.as_str()) {
+            Some("login") => {
+                let script = store.cfg.generic_script()?;
+                eprintln!("Signing agy in INSIDE the box. This sign-in is separate from the one in your keyring; its token is stored in\n{}\nOpen the URL, sign in, paste the code.", store.cfg.agy_data_dir().display());
+                let st = std::process::Command::new(&script).args(["login", "--no-browser"]).status().map_err(|e| format!("cannot start the box: {}", e))?;
+                Ok(st.code().unwrap_or(1))
+            }
+            Some("check") => {
+                let script = store.cfg.generic_script()?;
+                println!("box ok: {} ({})", sandbox::preflight(&script)?, script.display());
+                Ok(0)
+            }
+            Some("show") => {
+                let script = store.cfg.generic_script()?;
+                println!("# {}\n{}", script.display(), std::fs::read_to_string(&script).unwrap_or_default().replace(" '--", "\n  '--"));
+                Ok(0)
+            }
+            _ => Err("usage: claude-agy box login|check|show".into()),
+        },
+        "skills" => match a.pos.first().map(|s| s.as_str()) {
+            Some("list") => {
+                let (dir, manifest) = sandbox::skills_paths(&store.cfg.home);
+                println!("allowlist: {}\npin:       {}", dir.display(), manifest.display());
+                match sandbox::skills_dir(&store.cfg.home) {
+                    Ok(Some(_)) => print!("status: pinned and verified, mounted read-only in the box\n{}", sandbox::skills_manifest_text(&dir)?),
+                    Ok(None) => println!("status: empty: agy sees none of your skills or plugins (the default)"),
+                    Err(e) => println!("status: NOT USABLE: {}", e),
+                }
+                Ok(0)
+            }
+            Some("pin") => {
+                let text = sandbox::skills_pin(&store.cfg.home)?;
+                print!("pinned:\n{}", text);
+                println!("Review these files first: a pinned skill is read by agy as trusted instructions.");
+                Ok(0)
+            }
+            _ => Err("usage: claude-agy skills list|pin".into()),
+        },
         "mcp" => {
             mcp::serve(store);
             Ok(0)

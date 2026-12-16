@@ -66,6 +66,10 @@ pub fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
                 toks.push(Tok { text: std::mem::take(&mut cur), op: false });
                 have = false;
             }
+            if c == '\n' {
+                // an unquoted newline ends a command, exactly like `;`
+                toks.push(Tok { text: ";".into(), op: true });
+            }
             i += 1;
         } else if OPCHARS.contains(c) {
             if have {
@@ -116,6 +120,12 @@ mod tests {
     fn operator_runs() {
         assert_eq!(texts("a&&b;c"), vec![("a".into(), false), ("&&".into(), true), ("b".into(), false), (";".into(), true), ("c".into(), false)]);
         assert_eq!(texts("a 2>&1"), vec![("a".into(), false), ("2".into(), false), (">&".into(), true), ("1".into(), false)]);
+    }
+
+    #[test]
+    fn newline_separates_commands_unless_quoted() {
+        assert_eq!(texts("ls\nrm x"), vec![("ls".into(), false), (";".into(), true), ("rm".into(), false), ("x".into(), false)]);
+        assert_eq!(texts("echo 'a\nb'"), vec![("echo".into(), false), ("a\nb".into(), false)]);
     }
 
     #[test]
