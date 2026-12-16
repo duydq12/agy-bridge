@@ -120,16 +120,55 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
-pub fn pid_alive(pid: i64) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{}", pid)).exists()
+/// Process state letter from /proc/<pid>/stat (R, S, D, T, Z, X ...), or None when the process does not exist.
+pub fn pid_state(pid: i64) -> Option<char> {
+    if pid <= 0 {
+        return None;
+    }
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    // "pid (comm) S ...": comm may contain spaces and parentheses, so look after the LAST ')'.
+    stat.rsplit_once(')')?.1.trim_start().chars().next()
 }
 
-/// True when /proc/<pid>/cmdline is readable, non-empty and does NOT mention `needle`: the pid now belongs
-/// to another program. An empty cmdline (a process still inside execve, or a zombie) proves nothing.
-pub fn pid_cmdline_mismatch(pid: i64, needle: &str) -> bool {
+/// Alive = exists and is not a zombie / dead process.
+pub fn pid_alive(pid: i64) -> bool {
+    matches!(pid_state(pid), Some(c) if c != 'Z' && c != 'X')
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Cmdline {
+    /// /proc/<pid>/cmdline is unreadable (the process is gone).
+    Gone,
+    /// Empty: a process inside execve, a zombie or a kernel thread.
+    Empty,
+    Match,
+    Mismatch,
+}
+
+pub fn cmdline_of(pid: i64, needle: &str) -> Cmdline {
     match fs::read(format!("/proc/{}/cmdline", pid)) {
-        Ok(b) if !b.is_empty() => !String::from_utf8_lossy(&b).contains(needle),
-        _ => false,
+        Err(_) => Cmdline::Gone,
+        Ok(b) if b.is_empty() => Cmdline::Empty,
+        Ok(b) => {
+            if String::from_utf8_lossy(&b).contains(needle) {
+                Cmdline::Match
+            } else {
+                Cmdline::Mismatch
+            }
+        }
+    }
+}
+
+/// Is the worker `pid` of run `id` (started `age` seconds ago) gone? Fails towards "dead" except during the
+/// first seconds of a process, when /proc/<pid>/cmdline can still be empty inside execve.
+pub fn worker_is_dead(pid: i64, id: &str, age: f64) -> bool {
+    if !pid_alive(pid) {
+        return true;
+    }
+    match cmdline_of(pid, id) {
+        Cmdline::Gone | Cmdline::Mismatch => true,
+        Cmdline::Match => false,
+        Cmdline::Empty => age > 10.0,
     }
 }
 
@@ -157,15 +196,48 @@ mod tests {
     }
 
     #[test]
-    fn cmdline_mismatch_semantics() {
+    fn pid_state_and_liveness() {
         let me = std::process::id() as i64;
+        assert!(matches!(pid_state(me), Some('R') | Some('S')));
         assert!(pid_alive(me));
-        assert!(pid_cmdline_mismatch(me, "definitely-not-in-my-cmdline-zz9"));
+        assert_eq!(pid_state(999_999_999), None);
+        assert!(!pid_alive(999_999_999) && !pid_alive(0) && !pid_alive(-1));
+    }
+
+    #[test]
+    fn zombie_is_not_alive() {
+        // a child that exited but was not waited for stays a zombie: /proc/<pid> exists, cmdline is empty
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i64;
+        let t0 = std::time::Instant::now();
+        while pid_state(pid) != Some('Z') && t0.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(pid_state(pid), Some('Z'));
+        assert!(!pid_alive(pid));
+        assert!(worker_is_dead(pid, "whatever", 0.0), "a zombie is dead even in the first seconds");
+        let mut child = child;
+        child.wait().unwrap();
+        assert_eq!(pid_state(pid), None);
+        assert_eq!(cmdline_of(pid, "x"), Cmdline::Gone);
+    }
+
+    #[test]
+    fn worker_liveness_decisions() {
+        let me = std::process::id() as i64;
         let exe = std::env::args().next().unwrap();
-        assert!(!pid_cmdline_mismatch(me, exe.rsplit('/').next().unwrap()));
-        // a pid that does not exist proves nothing here (liveness is checked separately)
-        assert!(!pid_cmdline_mismatch(999_999_999, "x"));
-        assert!(!pid_alive(999_999_999));
+        let name = exe.rsplit('/').next().unwrap().to_string();
+        assert_eq!(cmdline_of(me, &name), Cmdline::Match);
+        assert!(!worker_is_dead(me, &name, 1000.0));
+        // the pid now belongs to another program
+        assert_eq!(cmdline_of(me, "definitely-not-in-my-cmdline-zz9"), Cmdline::Mismatch);
+        assert!(worker_is_dead(me, "definitely-not-in-my-cmdline-zz9", 0.0));
+        assert!(worker_is_dead(999_999_999, "x", 0.0));
+        // pid 2 (kthreadd) is a live kernel thread with an empty cmdline: tolerated only while the run is fresh
+        if pid_alive(2) && cmdline_of(2, "x") == Cmdline::Empty {
+            assert!(!worker_is_dead(2, "x", 1.0));
+            assert!(worker_is_dead(2, "x", 60.0), "a reused pid with an empty cmdline must not keep a run alive");
+        }
     }
 
     #[test]

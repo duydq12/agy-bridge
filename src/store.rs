@@ -140,7 +140,7 @@ impl Store {
         let pid = meta.i64_of("worker_pid").unwrap_or(0);
         let id = meta.str_of("run_id").unwrap_or("").to_string();
         let age = util::now_secs() - meta.get("created_ts").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let dead = if pid > 0 { !util::pid_alive(pid) || util::pid_cmdline_mismatch(pid, &id) } else { age > 30.0 };
+        let dead = if pid > 0 { util::worker_is_dead(pid, &id, age) } else { age > 30.0 };
         if dead && valid_id(&id) {
             if let Ok(m) = self.update_meta(&id, |m| {
                 // Re-check under the fresh copy: the worker may have finished in the meantime.

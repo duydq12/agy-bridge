@@ -164,7 +164,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 87 tests, no quota, no network
+cargo test        # 89 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, permission rules (allowed and rejected cases, symlink escapes), the scanner, quota parsing and guard, fence,
@@ -172,6 +172,14 @@ citation checks, store and reconciliation. `src/bin/fake_agy.rs` is a stub `agy`
 integration tests (`tests/e2e.rs`, `tests/cli.rs`, `tests/mcp.rs`) drive the real worker, CLI and MCP server against it: happy path, rejected
 commands, quota guard, token / wall-time / budget caps, cancel, an agy that ignores cancel, follow and gc, council, MCP framing and
 protocol errors.
+
+## End-to-end evidence
+
+On 2026-12-16 a headless Claude Code session (`claude -p --mcp-config`, only the `claude-agy` tools allowed) ran `agy_run` (hydrogen-high, diff
+`HEAD~1..HEAD` of this repository, `check: builtin:cited-lines`), `agy_wait` x4 and `agy_result`. Result: `[done]`, 160 s, 93k context, **1 %** of the
+weekly Gemini quota (35 -> 34), 5 permission requests allowed and 0 rejected, 11/11 citations verified by the script (`verified=yes`).
+The output and my assessment of its three findings (all real edge cases, low severity, fixed in the next commit) are in
+[docs/findings/e3_claude_agy_self_review.md](docs/findings/e3_claude_agy_self_review.md).
 
 ## What was taken from, and left out of, third-party MCP servers
 
