@@ -5,6 +5,7 @@
       "mcp__claude-agy__agy_list",
       "mcp__claude-agy__agy_wait",
       "mcp__claude-agy__agy_result",
+      "mcp__claude-agy__agy_verify",
       "mcp__claude-agy__agy_logs"
     ],
     "ask": [

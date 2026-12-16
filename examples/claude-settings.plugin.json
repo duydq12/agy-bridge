@@ -5,6 +5,7 @@
       "mcp__plugin_agy-bridge_agy__agy_list",
       "mcp__plugin_agy-bridge_agy__agy_wait",
       "mcp__plugin_agy-bridge_agy__agy_result",
+      "mcp__plugin_agy-bridge_agy__agy_verify",
       "mcp__plugin_agy-bridge_agy__agy_logs"
     ],
     "ask": [

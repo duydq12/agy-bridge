@@ -7,8 +7,8 @@
     {
       "name": "agy-bridge",
       "source": "./",
-      "description": "Use Antigravity (agy, Gemini 4) as a second reviewer from Claude Code: permission-checked ACP jobs, run store, quota guard and MCP tools."
+      "description": "Delegate coding tasks from Claude Code to Antigravity (agy, Gemini 4): agy works in a bubblewrap box and returns a patch, a receipt and a report. Quota guard, no-delete rules, MCP tools. Rust, std only."
     }
   ],
-  "description": "Marketplace for the agy-bridge plugin: Antigravity (agy, Gemini 4) as a second reviewer for Claude Code."
+  "description": "Marketplace for the agy-bridge plugin: delegate coding tasks from Claude Code to Antigravity (agy) in a box."
 }

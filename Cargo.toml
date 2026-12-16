@@ -2,7 +2,7 @@
 name = "claude-agy"
 version = "0.1.0"
 edition = "2021"
-description = "Bridge between Claude Code and Antigravity (agy, Gemini 4): permission-checked ACP jobs, run store, quota guard, MCP server. std only."
+description = "Delegate coding tasks from Claude Code to Antigravity (agy, Gemini 4) inside a bubblewrap box: patch, receipt, quota guard, MCP server. std only."
 rust-version = "1.89"
 license = "MIT"
 readme = "README.md"
