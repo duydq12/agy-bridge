@@ -1,0 +1,380 @@
+//! One ACP job: start `agy acp`, open (or load) a session, pick the model, send the prompt, answer every
+//! permission request by rule, and enforce wall time / token cap / quota budget / cancellation.
+
+use crate::acp::{AcpProc, Recv};
+use crate::json::Value;
+use crate::perms::{self, Policy};
+use crate::quota;
+use crate::util;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub struct JobSpec {
+    pub agy_bin: String,
+    pub worktree: PathBuf,
+    pub out_rel: String,
+    pub model: String,
+    pub prompt: String,
+    /// Resume this agy session (`session/load`) instead of creating a new one.
+    pub load_session: Option<String>,
+    pub log_path: PathBuf,
+    pub stderr_path: PathBuf,
+    pub timeout: Duration,
+    /// Cancel when the context size reported by agy exceeds this (0 = no cap).
+    pub max_tokens: u64,
+    /// Cancel when the weekly quota of the model group dropped by this many points since `baseline_weekly`.
+    pub budget_pct: f64,
+    pub baseline_weekly: Option<u32>,
+    pub poll: Duration,
+    /// How long agy gets to wind down after session/cancel before it is killed.
+    pub grace: Duration,
+    pub cancel_flag: PathBuf,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    pub elapsed: f64,
+    pub context: u64,
+    pub tool_calls: u64,
+    pub allowed: u64,
+    pub rejected: u64,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JobOutcome {
+    pub session_id: Option<String>,
+    pub stop_reason: String,
+    pub cancel_reason: Option<String>,
+    pub error: Option<String>,
+    pub tokens_total: u64,
+    pub context_max: u64,
+    pub tool_calls: u64,
+    pub allowed: u64,
+    pub rejected: u64,
+    pub reply: String,
+    pub seconds: f64,
+}
+
+enum Stop {
+    Died(String),
+    Aborted,
+}
+
+struct Runner<'a> {
+    spec: &'a JobSpec,
+    agy: AcpProc,
+    policy: Policy,
+    log: File,
+    t0: Instant,
+    session: Option<String>,
+    replaying: bool,
+    seen_calls: Vec<String>,
+    p: Progress,
+    reply: String,
+    cancel_reason: Option<String>,
+    cancel_sent: Option<Instant>,
+    poll_rx: Option<Receiver<u32>>,
+    poll_stop: Arc<AtomicBool>,
+    weekly_now: Option<u32>,
+    last_progress: Instant,
+}
+
+const REPLY_CAP: usize = 2_000_000;
+
+impl<'a> Runner<'a> {
+    fn log(&mut self, v: Value) {
+        let v = v.with("t", (self.t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+        let _ = writeln!(self.log, "{}", v.to_json());
+    }
+
+    fn request_cancel(&mut self, reason: &str) {
+        if self.cancel_reason.is_some() {
+            return;
+        }
+        self.cancel_reason = Some(reason.to_string());
+        self.cancel_sent = Some(Instant::now());
+        let sid = self.session.clone().unwrap_or_default();
+        let _ = self.agy.notify("session/cancel", Value::obj().with("sessionId", sid));
+        self.log(Value::obj().with("cancel", reason));
+    }
+
+    fn tick(&mut self, on_progress: &mut dyn FnMut(&Progress)) -> Result<(), Stop> {
+        self.p.elapsed = self.t0.elapsed().as_secs_f64();
+        if let Some(rx) = &self.poll_rx {
+            while let Ok(w) = rx.try_recv() {
+                self.weekly_now = Some(w);
+            }
+        }
+        if self.cancel_reason.is_none() {
+            if self.spec.cancel_flag.exists() {
+                self.request_cancel("cancelled");
+            } else if self.t0.elapsed() > self.spec.timeout {
+                self.request_cancel("timeout");
+            } else if self.spec.max_tokens > 0 && self.p.context > self.spec.max_tokens {
+                self.request_cancel("over_tokens");
+            } else if let (Some(base), Some(now)) = (self.spec.baseline_weekly, self.weekly_now) {
+                if self.spec.budget_pct > 0.0 && (base as f64 - now as f64) >= self.spec.budget_pct {
+                    self.request_cancel("over_budget");
+                }
+            }
+        }
+        if let Some(sent) = self.cancel_sent {
+            if sent.elapsed() > self.spec.grace {
+                return Err(Stop::Aborted);
+            }
+        }
+        if self.last_progress.elapsed() > Duration::from_secs(3) {
+            self.last_progress = Instant::now();
+            on_progress(&self.p);
+        }
+        Ok(())
+    }
+
+    /// Wait for the response to request `want`, serving agent requests and notifications meanwhile.
+    fn wait(&mut self, want: i64, on_progress: &mut dyn FnMut(&Progress)) -> Result<Value, Stop> {
+        loop {
+            self.tick(on_progress)?;
+            match self.agy.recv(Duration::from_millis(200)) {
+                Recv::Timeout => continue,
+                Recv::Eof => return Err(Stop::Died("agy exited unexpectedly".into())),
+                Recv::Msg(m) => {
+                    let is_response = m.get("method").is_none() && m.get("id").and_then(|v| v.as_i64()) == Some(want);
+                    if is_response {
+                        return Ok(m);
+                    }
+                    self.handle(m);
+                }
+            }
+        }
+    }
+
+    fn handle(&mut self, m: Value) {
+        let method = m.str_of("method").unwrap_or("").to_string();
+        let id = m.get("id").cloned();
+        match (method.as_str(), id) {
+            ("session/request_permission", Some(id)) => self.handle_permission(&m, id),
+            (_, Some(id)) if !method.is_empty() => {
+                // Unknown agent-to-client request: answer with an empty result like the tested driver did.
+                let _ = self.agy.respond(id, Value::obj());
+            }
+            ("session/update", None) => self.handle_update(&m),
+            _ => {}
+        }
+    }
+
+    fn handle_permission(&mut self, m: &Value, id: Value) {
+        let empty = Value::obj();
+        let params = m.get("params").unwrap_or(&empty);
+        let tool = params.get("toolCall").unwrap_or(&empty);
+        let kind = tool.str_of("kind").unwrap_or("").to_string();
+        let raw = tool.get("rawInput").cloned().unwrap_or_else(Value::obj);
+        let d = perms::decide(&self.policy, &kind, &raw);
+        let want = if d.allow { "allow_once" } else { "reject" };
+        let opt = params
+            .get("options")
+            .and_then(|o| o.as_arr())
+            .and_then(|opts| opts.iter().find(|o| o.str_of("kind").map(|k| k.starts_with(want)).unwrap_or(false)))
+            .and_then(|o| o.str_of("optionId").map(|s| s.to_string()));
+        let result = match opt {
+            Some(oid) => Value::obj().with("outcome", Value::obj().with("outcome", "selected").with("optionId", oid)),
+            None => Value::obj().with("outcome", Value::obj().with("outcome", "cancelled")),
+        };
+        let _ = self.agy.respond(id, result);
+        if d.allow {
+            self.p.allowed += 1;
+        } else {
+            self.p.rejected += 1;
+        }
+        let shown = util::truncate_chars(&raw.to_json(), 600);
+        self.log(Value::obj().with("decision", if d.allow { "allow" } else { "reject" }).with("why", d.reason).with("kind", kind).with("input", shown));
+    }
+
+    fn handle_update(&mut self, m: &Value) {
+        if self.replaying {
+            return;
+        }
+        let Some(u) = m.path(&["params", "update"]) else { return };
+        match u.str_of("sessionUpdate").unwrap_or("") {
+            k @ ("tool_call" | "tool_call_update") => {
+                let cid = u.str_of("toolCallId").unwrap_or("").to_string();
+                let status = u.str_of("status").unwrap_or("").to_string();
+                let key = format!("{}/{}", cid, status);
+                if !self.seen_calls.contains(&key) {
+                    self.seen_calls.push(key);
+                    if k == "tool_call" {
+                        self.p.tool_calls += 1;
+                    }
+                    let title = util::truncate_chars(u.str_of("title").unwrap_or(""), 160);
+                    self.log(Value::obj().with("tool", u.str_of("kind").unwrap_or("")).with("status", status).with("title", title));
+                }
+            }
+            "usage_update" => {
+                let used = u.i64_of("used").unwrap_or(0).max(0) as u64;
+                self.p.context = self.p.context.max(used);
+                self.log(Value::obj().with("used", used));
+            }
+            "agent_message_chunk" => {
+                if let Some(t) = u.path(&["content", "text"]).and_then(|t| t.as_str()) {
+                    if self.reply.len() < REPLY_CAP {
+                        self.reply.push_str(t);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_poller(&mut self) {
+        if self.spec.baseline_weekly.is_none() || self.spec.poll.is_zero() || self.spec.budget_pct <= 0.0 {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.poll_rx = Some(rx);
+        let stop = self.poll_stop.clone();
+        let bin = self.spec.agy_bin.clone();
+        let group = quota::group_for_model(&self.spec.model).to_string();
+        let poll = self.spec.poll;
+        thread::spawn(move || {
+            let mut waited = Duration::ZERO;
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(100));
+                waited += Duration::from_millis(100);
+                if waited < poll {
+                    continue;
+                }
+                waited = Duration::ZERO;
+                if let Ok(u) = quota::read_usage(&bin) {
+                    if let Some(w) = u.group(&group).and_then(|g| g.weekly) {
+                        let _ = tx.send(w);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn err_str(v: &Value) -> String {
+    v.get("error").map(|e| e.to_json()).unwrap_or_else(|| "unknown error".into())
+}
+
+pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOutcome {
+    let t0 = Instant::now();
+    let mut out = JobOutcome::default();
+    let finish = |mut o: JobOutcome| {
+        o.seconds = t0.elapsed().as_secs_f64();
+        o
+    };
+    let log = match OpenOptions::new().create(true).append(true).open(&spec.log_path) {
+        Ok(f) => f,
+        Err(e) => {
+            out.error = Some(format!("cannot open log: {}", e));
+            return finish(out);
+        }
+    };
+    let agy = match AcpProc::spawn(&spec.agy_bin, &spec.worktree, &spec.stderr_path) {
+        Ok(a) => a,
+        Err(e) => {
+            out.error = Some(e);
+            return finish(out);
+        }
+    };
+    let mut r = Runner {
+        spec,
+        agy,
+        policy: Policy::new(&spec.worktree, &spec.out_rel),
+        log,
+        t0,
+        session: spec.load_session.clone(),
+        replaying: false,
+        seen_calls: Vec::new(),
+        p: Progress::default(),
+        reply: String::new(),
+        cancel_reason: None,
+        cancel_sent: None,
+        poll_rx: None,
+        poll_stop: Arc::new(AtomicBool::new(false)),
+        weekly_now: None,
+        last_progress: Instant::now(),
+    };
+    r.start_poller();
+    let res = drive(&mut r, on_progress);
+    r.poll_stop.store(true, Ordering::Relaxed);
+    r.agy.close();
+    out.session_id = r.session.clone();
+    out.cancel_reason = r.cancel_reason.clone();
+    out.context_max = r.p.context;
+    out.tool_calls = r.p.tool_calls;
+    out.allowed = r.p.allowed;
+    out.rejected = r.p.rejected;
+    out.reply = std::mem::take(&mut r.reply);
+    match res {
+        Ok((stop, total)) => {
+            out.stop_reason = stop;
+            out.tokens_total = total;
+        }
+        Err(Stop::Aborted) => out.stop_reason = "aborted".into(),
+        Err(Stop::Died(e)) => {
+            out.stop_reason = "died".into();
+            if r.cancel_reason.is_none() {
+                out.error = Some(e);
+            }
+        }
+    }
+    finish(out)
+}
+
+fn drive(r: &mut Runner, on_progress: &mut dyn FnMut(&Progress)) -> Result<(String, u64), Stop> {
+    let to_stop = |e: String| Stop::Died(e);
+    let id = r.agy.request("initialize", Value::obj().with("protocolVersion", 1i64).with("clientCapabilities", Value::obj())).map_err(to_stop)?;
+    let m = r.wait(id, on_progress)?;
+    if m.get("error").is_some() {
+        return Err(Stop::Died(format!("initialize failed: {}", err_str(&m))));
+    }
+    let cwd = r.spec.worktree.to_string_lossy().into_owned();
+    if let Some(sid) = r.spec.load_session.clone() {
+        r.replaying = true;
+        let params = Value::obj().with("sessionId", sid.as_str()).with("cwd", cwd.as_str()).with("mcpServers", Vec::<Value>::new());
+        let id = r.agy.request("session/load", params).map_err(to_stop)?;
+        let m = r.wait(id, on_progress)?;
+        r.replaying = false;
+        if m.get("error").is_some() {
+            return Err(Stop::Died(format!("session/load failed: {}", err_str(&m))));
+        }
+        r.session = Some(sid);
+    } else {
+        let params = Value::obj().with("cwd", cwd.as_str()).with("mcpServers", Vec::<Value>::new());
+        let id = r.agy.request("session/new", params).map_err(to_stop)?;
+        let m = r.wait(id, on_progress)?;
+        let sid = m.path(&["result", "sessionId"]).and_then(|s| s.as_str()).map(|s| s.to_string());
+        match sid {
+            Some(s) => r.session = Some(s),
+            None => return Err(Stop::Died(format!("session/new failed: {}", err_str(&m)))),
+        }
+    }
+    r.p.session_id = r.session.clone();
+    let sid = r.session.clone().unwrap_or_default();
+    // A model that cannot be set must fail the run, never silently fall back to the default model.
+    let id = r.agy.request("session/set_model", Value::obj().with("sessionId", sid.as_str()).with("modelId", r.spec.model.as_str())).map_err(to_stop)?;
+    let m = r.wait(id, on_progress)?;
+    r.log(Value::obj().with("set_model", r.spec.model.as_str()).with("ok", m.get("error").is_none()));
+    if m.get("error").is_some() {
+        return Err(Stop::Died(format!("set_model {} failed: {}", r.spec.model, err_str(&m))));
+    }
+    let content = Value::Arr(vec![Value::obj().with("type", "text").with("text", r.spec.prompt.as_str())]);
+    let id = r.agy.request("session/prompt", Value::obj().with("sessionId", sid.as_str()).with("prompt", content)).map_err(to_stop)?;
+    let m = r.wait(id, on_progress)?;
+    if m.get("error").is_some() {
+        return Err(Stop::Died(format!("prompt failed: {}", err_str(&m))));
+    }
+    let stop = m.path(&["result", "stopReason"]).and_then(|s| s.as_str()).unwrap_or("unknown").to_string();
+    let total = m.path(&["result", "usage", "totalTokens"]).and_then(|t| t.as_i64()).unwrap_or(0).max(0) as u64;
+    r.log(Value::obj().with("stop", stop.as_str()).with("total_tokens", total));
+    Ok((stop, total))
+}
