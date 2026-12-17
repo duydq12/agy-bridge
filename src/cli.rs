@@ -383,6 +383,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
             if json {
                 println!("{}", u.to_value().pretty());
             } else {
+                println!("{}", core::plan_line(&store));
                 for g in &u.groups {
                     println!(
                         "{:<24} weekly {:>3}% left (resets {})   five-hour {:>3}% left (resets {})",

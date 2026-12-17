@@ -179,6 +179,15 @@ pub fn effective_budget(store: &Store, o: &RunOptions) -> f64 {
     }
 }
 
+/// "plan: pro, one run may use at most 20 points of the weekly quota (set by the human; budget_pct can only lower it)".
+pub fn plan_line(store: &Store) -> String {
+    format!(
+        "plan: {} - one run may use at most {:.0} points of the weekly quota (set by the human; budget_pct can only lower it)",
+        store.cfg.plan.name(),
+        store.cfg.plan.budget_pct()
+    )
+}
+
 /// Validate, guard, export and spawn the worker. `follow` = the parent's meta.
 pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<Launched, String> {
     let mut resolved = o.clone();

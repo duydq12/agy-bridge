@@ -165,6 +165,7 @@ fn full_task_through_the_server() {
     let mut m = Mcp::start(&e);
     let (usage, err) = m.tool("agy_usage", Value::obj());
     assert!(!err && usage.contains("Gemini Models: weekly 35% left"), "{}", usage);
+    assert!(usage.contains("plan: pro") && usage.contains("at most 20 points"), "{}", usage);
 
     let mut a = args("Fix src/a.rs\nFAKE: cite=src/a.rs:2 cost=1 edit=src/a.rs exec=grep~-q~edited~src/a.rs");
     a.set("task_id", "T-1");
@@ -333,7 +334,7 @@ fn background_wait_command_and_agy_status() {
     assert!(!err, "{}", started);
     let id = started.split_whitespace().nth(2).unwrap().trim_end_matches('.').to_string();
     let done = format!("{}/runs/{}/DONE", e.store.cfg.home.display(), id);
-    assert!(started.contains(&done) && started.contains("until [ -f") && started.contains("run_in_background"), "{}", started);
+    assert!(started.contains("budget 20 points") && started.contains(&done) && started.contains("until [ -f") && started.contains("run_in_background"), "{}", started);
     // agy_status never blocks and reports the marker
     let t0 = std::time::Instant::now();
     let (s1, err) = m.tool("agy_status", Value::obj().with("id", id.as_str()));
