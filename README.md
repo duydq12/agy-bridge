@@ -121,7 +121,7 @@ out / over budget / violation, `2` refused or usage error.
 2. **Scans the prompt and inputs** for e-mail addresses, API tokens / keys / private keys, `key = value` secrets, GPS
    coordinate pairs and words from `<home>/denylist.txt` (one per line; use it for personal names). A hit refuses the job;
    the message names the kind and line, never the matched text.
-3. Estimates the weekly-quota cost and refuses when it exceeds `--budget` (default 5 %). Only a human can pass `--allow-spend`.
+3. Estimates the weekly-quota cost and refuses when it exceeds the budget (`--budget`, default 5 %; over MCP `budget_pct`, up to 20). Only a human can pass `--allow-spend`.
 4. Checks the box (login, `bwrap` works, skills allowlist intact) and reads `agy usage` through it; refuses below `--min-weekly`
    (15 %) or the five-hour limit (10 %), or when it cannot read it.
 5. Exports `HEAD` of the repo into `<home>/runs/<id>/wt` (`git archive`, tracked files only, **no `.git`**, no symlinks, no `.env*`,
@@ -237,7 +237,7 @@ untrusted with a per-call nonce (log lines can echo file or model text); the hea
 Tools: `agy_run` (async, returns a run id), `agy_status` (non-blocking), `agy_wait` (blocking, short final check only), `agy_verify`, `agy_result`, `agy_list`, `agy_cancel`, `agy_follow`,
 `agy_council`, `agy_usage`, `agy_logs`. `agy_run` accepts `prompt repo model task_id diff inputs paths out_name max_tokens timeout_s
 budget_pct check`. `allow_spend`, `allow_hits`, the quota thresholds, the box and the skills allowlist are **not** reachable from MCP:
-`budget_pct` can only be lowered, inputs must lie inside the repo, `check` is `builtin:*` or a name in `<home>/checks/`.
+`budget_pct` defaults to 5 and a caller may raise it up to a hard cap of 20 (`MAX_MCP_BUDGET_PCT`; the human's `--allow-spend` stays CLI-only), inputs must lie inside the repo, `check` is `builtin:*` or a name in `<home>/checks/`.
 `agy_result` returns a short summary (status, `changed=N files +a/-d`, `green_at_final=K`, patch path), the path of the full report and the
 report text (up to `max_chars`) between `<<<AGY-UNTRUSTED nonce>>>` markers with a fresh random nonce per call.
 
@@ -282,7 +282,7 @@ is invisible, an env secret is invisible, writes to `$HOME` do not reach the rea
 
 On top of the rules, the **snapshots** catch what slips through: a deleted tracked file, a write inside `.git` or a nested repository
 voids the run (`violation`, no patch). Also: no `--dangerously-skip-permissions`; the secrets scanner and denylist; quota guard and caps;
-MCP callers cannot lift budget, scan or check restrictions.
+MCP callers cannot lift the scan, check or quota-threshold restrictions, and can raise the budget only up to 20 points.
 
 Limits to know:
 

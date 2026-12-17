@@ -220,7 +220,7 @@ fn refusals_are_tool_errors_not_protocol_errors() {
     let (t, err) = m.tool("agy_council", a);
     assert!(err && t.contains("estimated council cost"), "{}", t);
     let mut a = args("x");
-    a.set("budget_pct", 50i64); // a caller cannot raise the budget above 5
+    a.set("budget_pct", 50i64); // far above the hard cap of 20: clamped, not an error
     a.set("model", "hydrogen-xhigh");
     a.set("inputs", vec![Value::from("/etc/hostname")]);
     let (t, err) = m.tool("agy_run", a);
@@ -361,4 +361,29 @@ fn the_wait_command_stops_when_the_worker_is_gone() {
     let out = Command::new("sh").arg("-c").arg(&cmd).output().unwrap();
     assert!(t1.elapsed() < Duration::from_secs(30), "the loop must not wait for the whole cap");
     assert!(String::from_utf8_lossy(&out.stdout).contains("no DONE"), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
+fn a_caller_can_raise_the_budget_so_a_dearer_council_is_accepted() {
+    let e = Env::new();
+    let mut m = Mcp::start(&e);
+    let models = || vec![Value::from("hydrogen-high"), Value::from("neon-high"), Value::from("carbon-high")];
+    // 3 x 2 % = 6 % > the default budget of 5: refused
+    let mut a = args("x");
+    a.set("models", models());
+    let (t, err) = m.tool("agy_council", a);
+    assert!(err && t.contains("estimated council cost") && t.contains("budget of 5.0%"), "{}", t);
+    // the caller raises it to 10: accepted
+    let mut a = args("compare\nFAKE: cite=src/a.rs:1");
+    a.set("models", models());
+    a.set("budget_pct", 10i64);
+    let (t, err) = m.tool("agy_council", a);
+    assert!(!err && t.contains("started council"), "{}", t);
+    // and the caller can still lower it: a budget of 1 refuses even this
+    let mut a = args("x");
+    a.set("models", models());
+    a.set("model", "hydrogen-xhigh");
+    a.set("budget_pct", 1i64);
+    let (t, err) = m.tool("agy_council", a);
+    assert!(err && t.contains("budget of 1.0%"), "{}", t);
 }
