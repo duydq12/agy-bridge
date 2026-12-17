@@ -96,6 +96,7 @@ agy-bridge box login | check | show               # the box's own agy sign-in; r
 agy-bridge skills list | pin                      # the hash-pinned skills allowlist (CLI only, never over MCP)
 agy-bridge gc      [--older-than DAYS] [--runs | --scratch]
 agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   # clean agy conversations we created (dry run without --yes)
+agy-bridge gc --agy-sessions --orphans [--older-than DAYS] [--yes]   # conversations in the box that no run knows any more (dry run without --yes)
 agy-bridge mcp                                    # MCP server on stdio
 agy-bridge check cited-lines [--file OUT] [--root DIR]
 ```
@@ -273,6 +274,7 @@ Every job also leaves data **inside agy**, outside our store. Measured on 2026-1
   (ids come from our store; your own conversations are never touched), then removes the leftover `brain/<session>`: `agy conversations clean`
   deletes the conversation and its index row but leaves `brain/` behind. A cleaned run cannot be `follow`ed. Sessions younger than
   `--older-than` days, and sessions of running runs, are skipped.
+  `--orphans` additionally finds conversations in the box home that no run record names any more (a run directory deleted by hand); it never runs while a run is active.
 
 ### Reading logs
 
@@ -365,7 +367,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 167 tests, no quota, no network
+cargo test        # 168 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

@@ -1037,6 +1037,66 @@ pub fn gc_agy_sessions(store: &Store, older_than_days: f64, execute: bool) -> Re
     Ok(lines)
 }
 
+/// Conversations in the box login home that no run of the store knows any more (the run was deleted by hand or by an old `gc --runs`).
+/// The box home is only ever used by agy-bridge, but these belong to nobody we can name, so this is only ever asked for explicitly,
+/// is a dry run unless `execute`, skips everything newer than `older_than_days`, and does nothing while a run is active
+/// (a starting run has no recorded session yet).
+pub fn gc_orphan_conversations(store: &Store, older_than_days: f64, execute: bool) -> Result<Vec<String>, String> {
+    let runs = store.list();
+    if runs.iter().any(|m| !store::is_terminal(m.str_of("status").unwrap_or(""))) {
+        return Err("a run is still active: its session may not be recorded yet, try again when it has finished".into());
+    }
+    let known: std::collections::HashSet<String> = runs.iter().filter_map(|m| m.str_of("session_id").map(|s| s.to_string())).collect();
+    let base = store.cfg.agy_data_dir();
+    let cutoff = std::time::SystemTime::now() - Duration::from_secs_f64((older_than_days * 86_400.0).max(0.0));
+    let mut ids: std::collections::BTreeMap<String, (bool, u64)> = std::collections::BTreeMap::new(); // id -> (has conversation, bytes)
+    let mut note = |id: String, has_db: bool, bytes: u64, mtime: Option<std::time::SystemTime>| {
+        if store::valid_id(&id) && !known.contains(&id) && mtime.map(|t| t <= cutoff).unwrap_or(false) {
+            let e = ids.entry(id).or_insert((false, 0));
+            e.0 |= has_db;
+            e.1 += bytes;
+        }
+    };
+    if let Ok(rd) = fs::read_dir(base.join("conversations")) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let (Some(id), Ok(md)) = (name.strip_suffix(".db"), e.metadata()) {
+                if md.is_file() {
+                    note(id.to_string(), true, md.len(), md.modified().ok());
+                }
+            }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(base.join("brain")) {
+        for e in rd.flatten() {
+            if let Ok(md) = fs::symlink_metadata(e.path()) {
+                if md.is_dir() {
+                    note(e.file_name().to_string_lossy().into_owned(), false, export::dir_size(&e.path()), md.modified().ok());
+                }
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for (id, (has_db, bytes)) in ids {
+        if !execute {
+            lines.push(format!("{}: orphan, would clean ({} KB{})", id, bytes / 1024, if has_db { "" } else { ", brain dir only" }));
+            continue;
+        }
+        if has_db {
+            let mut cmd = Command::new(store.cfg.generic_script()?);
+            cmd.args(["conversations", "clean", "--yes", "--"]).arg(&id).stdin(Stdio::null());
+            let out = util::output_retry(&mut cmd).map_err(|e| format!("cannot run agy conversations clean: {}", e))?;
+            if !out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("not found") {
+                lines.push(format!("{}: agy conversations clean failed: {}", id, util::truncate_chars(String::from_utf8_lossy(&out.stderr).trim(), 200)));
+                continue;
+            }
+        }
+        remove_brain(&base.join("brain").join(&id));
+        lines.push(format!("{}: orphan, cleaned ({} KB)", id, bytes / 1024));
+    }
+    Ok(lines)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Queries and control
 // ---------------------------------------------------------------------------------------------

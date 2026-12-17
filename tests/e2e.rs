@@ -698,6 +698,39 @@ fn a_worker_starts_even_when_the_servers_own_file_was_replaced() {
 }
 
 #[test]
+fn gc_orphans_cleans_only_conversations_no_run_knows() {
+    let e = Env::new();
+    let kept = e.run_to_end(&e.opts("one"));
+    let lost = e.run_to_end(&e.opts("two"));
+    let conv = |m: &agy_bridge::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "conversation"]).and_then(|v| v.as_str()).unwrap());
+    let brain = |m: &agy_bridge::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "brain"]).and_then(|v| v.as_str()).unwrap());
+    // the run record is lost (deleted by hand): its conversation is an orphan now
+    fs::remove_dir_all(e.store.run_dir(lost.str_of("run_id").unwrap()).unwrap()).unwrap();
+    assert!(conv(&lost).exists());
+
+    // dry run names only the orphan and deletes nothing; too young for a 1-day threshold
+    let lines = core::gc_orphan_conversations(&e.store, 0.0, false).unwrap();
+    assert_eq!(lines.len(), 1, "{:?}", lines);
+    assert!(lines[0].contains(lost.str_of("session_id").unwrap()) && lines[0].contains("would clean"), "{:?}", lines);
+    assert!(conv(&lost).exists());
+    assert!(core::gc_orphan_conversations(&e.store, 1.0, true).unwrap().is_empty());
+    assert!(conv(&lost).exists());
+
+    let lines = core::gc_orphan_conversations(&e.store, 0.0, true).unwrap();
+    assert_eq!(lines.len(), 1, "{:?}", lines);
+    assert!(lines[0].contains("cleaned"), "{:?}", lines);
+    assert!(!conv(&lost).exists() && !brain(&lost).exists());
+    assert!(conv(&kept).exists() && brain(&kept).exists(), "the conversation of a run we still have was touched");
+    assert!(core::gc_orphan_conversations(&e.store, 0.0, true).unwrap().is_empty());
+
+    // while a run is active its session may not be recorded yet: nothing is judged
+    let active = core::start_run(&e.store, &e.opts("FAKE: sleep=20")).unwrap();
+    assert!(core::gc_orphan_conversations(&e.store, 0.0, true).unwrap_err().contains("still active"));
+    core::cancel_run(&e.store, &active.run_id).unwrap();
+    core::wait_run(&e.store, &active.run_id, Duration::from_secs(30)).unwrap();
+}
+
+#[test]
 fn council_runs_models_side_by_side() {
     let e = Env::new();
     let mut o = e.opts("compare\nFAKE: cite=src/a.rs:1");

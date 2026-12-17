@@ -14,7 +14,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const BOOL_FLAGS: [&str; 16] = ["scratch", "no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
+const BOOL_FLAGS: [&str; 17] = ["orphans", "scratch", "no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
 
 const HELP: &str = "agy-bridge: delegate coding tasks from Claude Code to Antigravity (agy) inside a box
 
@@ -42,6 +42,7 @@ USAGE
   agy-bridge skills list|pin (the hash-pinned skills allowlist: by default agy sees none of your skills or plugins)
   agy-bridge gc      [--older-than DAYS] [--runs | --scratch]   (remove checkouts; with --scratch also agy's /tmp; --runs removes whole runs)
   agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy conversations WE created; dry run without --yes)
+  agy-bridge gc --agy-sessions --orphans [--older-than DAYS] [--yes]   (conversations in the box that no run knows any more; dry run without --yes)
   agy-bridge mcp                                    (MCP server on stdio)
   agy-bridge check cited-lines [--file OUT] [--root DIR]
   agy-bridge help
@@ -415,6 +416,20 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                         g.five_hour_reset
                     );
                 }
+            }
+            Ok(0)
+        }
+        "gc" if a.flag("agy-sessions") && a.flag("orphans") => {
+            let days = a.num::<f64>("older-than")?.unwrap_or(0.0);
+            let execute = a.flag("yes");
+            let lines = core::gc_orphan_conversations(&store, days, execute)?;
+            for l in &lines {
+                println!("{}", l);
+            }
+            if lines.is_empty() {
+                println!("no orphan conversations");
+            } else if !execute {
+                println!("dry run: add --yes to clean");
             }
             Ok(0)
         }
