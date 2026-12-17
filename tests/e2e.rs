@@ -988,3 +988,25 @@ fn the_prompt_tells_agy_that_only_the_checkout_is_delivered() {
     let p = fs::read_to_string(e.state.join("prompts").join("1.txt")).unwrap();
     assert!(p.contains("/tmp is kept for the host to read but is NOT delivered"), "{}", p);
 }
+
+#[test]
+fn a_run_that_fills_the_disk_is_stopped_and_names_the_cap() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: bloat=3 late_sleep=30");
+    o.max_disk_mb = 1;
+    let t0 = Instant::now();
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "over_disk", "{}", m.pretty());
+    assert!(t0.elapsed() < Duration::from_secs(25));
+    assert_eq!(m.path(&["stop_cause", "limit"]).and_then(|v| v.as_str()), Some("max_disk_mb"));
+    assert!(m.path(&["stop_cause", "observed"]).and_then(|v| v.as_i64()).unwrap() >= 2, "{}", m.pretty());
+    assert!(core::summary(&m).contains("stopped=max_disk_mb("), "{}", core::summary(&m));
+    assert!(store::is_terminal("over_disk"));
+}
+
+#[test]
+fn the_default_disk_cap_leaves_normal_runs_alone() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: bloat=2"));
+    assert_eq!(st(&m), "done", "{}", m.pretty());
+}

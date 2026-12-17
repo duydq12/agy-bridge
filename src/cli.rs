@@ -23,6 +23,7 @@ USAGE
                      [--input FILE]... [--path P]... [--out-name NAME] [--check CMD] [--max-tokens N] [--timeout S]
                      [--budget PCT (default: the plan limit)] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N]
                      [--wrapup SEC (a last turn to write the report after a limit stop; default 120, 0 = none)] [--max-continues N (send agy back after a refused call; default 3)]
+                     [--max-disk-mb MB (cap on the growth of the checkout plus its /tmp; default 1000, 0 = none)]
                      [--allow-spend] [--allow-hits]
                      [--no-wait] [--json]
   agy-bridge verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
@@ -154,6 +155,9 @@ fn run_options(a: &Args, need_prompt: bool) -> Result<RunOptions, String> {
     }
     if let Some(n) = a.num::<u64>("max-rejects")? {
         o.max_rejects = n;
+    }
+    if let Some(n) = a.num::<u64>("max-disk-mb")? {
+        o.max_disk_mb = n;
     }
     if let Some(n) = a.num::<u64>("max-new-tokens")? {
         o.max_new_tokens = n;

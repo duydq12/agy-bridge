@@ -73,6 +73,25 @@ fn first_str<'a>(raw: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| raw.str_of(k)).filter(|s| !s.is_empty())
 }
 
+/// Commands the prompt tells agy are fine. A test runs every one through the policy, so the prompt never promises
+/// something the rules then refuse.
+pub const ALLOWED_EXAMPLES: [&str; 14] = [
+    "python3 -m pytest -q",
+    "python3 script.py",
+    "cargo test",
+    "npm install && npm test",
+    "pip install requests",
+    "grep -rn 'text' src | head -n 20",
+    "ls -la src; wc -l src/a.rs",
+    "cat src/a.rs",
+    "sed -n '1,40p' src/a.rs",
+    "sed -i 's/a/b/' src/a.rs",
+    "mkdir -p out && touch out/x",
+    "echo hi > notes.txt",
+    "cd src && ls",
+    "curl -s https://example.com/data.json -o /tmp/data.json",
+];
+
 pub fn decide(policy: &Policy, kind: &str, raw: &Value) -> Decision {
     match kind {
         "execute" => decide_execute(policy, raw),
@@ -437,6 +456,15 @@ mod tests {
 
     fn exec(p: &Policy, cmd: &str) -> Decision {
         decide(p, "execute", &Value::obj().with("CommandLine", cmd))
+    }
+
+    #[test]
+    fn every_command_the_prompt_promises_is_allowed() {
+        let (_d, p) = setup();
+        for c in ALLOWED_EXAMPLES {
+            let r = exec(&p, c);
+            assert!(r.allow, "the prompt promises {:?} but the rules refuse it: {}", c, r.reason);
+        }
     }
 
     #[test]

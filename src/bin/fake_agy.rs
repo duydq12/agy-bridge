@@ -13,6 +13,7 @@
 //!   edit_outside=1   ask to edit /etc/hosts (must be rejected)         noout=1    never write the report
 //!   reply_only=1     answer in chat only                               die=1      exit abruptly mid-turn
 //!   late_sleep=SECS  keep working this long AFTER the edits and commands (cancellable)
+//!   bloat=MB         write a file of this many MB into the checkout (disk cap tests)
 //!   hang=1           block forever and ignore session/cancel
 //! State files in DIR: usage.txt (gemini_weekly/gemini_five), signed_out (presence = not signed in), decisions.log, models.log,
 //! prompts/N.txt, sessions/ID, args.log.
@@ -186,6 +187,9 @@ impl Fake {
         }
         if directive(prompt, "edit_outside") == Some("1") {
             let _ = self.ask(sid, "edit", Value::obj().with("Path", "/etc/hosts"));
+        }
+        if let Some(mb) = directive(prompt, "bloat").and_then(|m| m.parse::<usize>().ok()) {
+            let _ = fs::write(self.cwd.join("bloat.bin"), vec![b'z'; mb * 1024 * 1024]);
         }
         // edits and commands run in the order they are written in the prompt
         let steps: Vec<(&str, &str)> = prompt

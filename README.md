@@ -134,7 +134,7 @@ out / over budget / violation, `2` refused or usage error.
 ### Waiting without blocking the session
 
 A tool call blocks the calling Claude Code session, so do not loop on `agy_wait`. Every run gets `<run dir>/DONE` when it ends (any status:
-`done failed cancelled timeout over_tokens over_budget violation too_many_rejections`), one line `<status> <run_id>`. It is created atomically,
+`done failed cancelled timeout over_tokens over_budget over_disk violation too_many_rejections`), one line `<status> <run_id>`. It is created atomically,
 exactly once, and only after `meta.json`, `patch.diff`, `receipt.json`, `commands.log` and the report are final (also for a cancelled run and for
 a worker that died: the reconciler writes it). The reply of `agy_run` / `agy_follow` / `agy_council` prints the paths and a bounded wait command:
 
@@ -180,6 +180,8 @@ checkout; what it still leaves in `/tmp` is listed in a warning and in `agy_resu
 
 While a run works, `agy_status` (and `show`) report the commands run so far, the last command with its exit code and last output line, the context size and the quota spent so far
 (updated every few seconds; the quota every `poll_s`). A follow-up inherits the old context, so `--max-new-tokens N` / `max_new_tokens` caps how much it may *grow*.
+A run that writes too much is stopped too: the checkout plus its `/tmp` may grow by at most `--max-disk-mb` (default 1000, `0` = no cap; MCP `max_disk_mb` can only lower it); the status is `over_disk`, with the numbers in the status line like any other limit.
+The prompt lists commands that are fine (each one checked by a test against the rules), so agy does not have to guess what the box accepts.
 `__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules` and `.DS_Store` never count as changes and never enter a patch.
 
 ### Patch, receipt and verify
@@ -210,7 +212,7 @@ yours. Claude's job is then a quick read of `patch.diff` and, if wanted, the wid
 worktree out_rel created started finished seconds session_id stop_reason cancel_reason tokens{context_max,total} tool_calls
 permissions{allowed,rejected} violations changes commands_run tests_green_at_final patch_path patch_sha256 usage_before usage_after
 weekly_spent_pct estimate_pct check verified box warnings error`. Status is one of `queued running done failed cancelled timeout
-over_tokens over_budget violation too_many_rejections`. A worker that dies is detected and the run marked failed.
+over_tokens over_budget over_disk violation too_many_rejections`. A worker that dies is detected and the run marked failed.
 `agy-bridge gc` removes worktrees (and with `--runs` whole runs) of finished runs; a `follow` rebuilds a removed worktree from the
 recorded commit and re-applies the parent's patch.
 
@@ -339,7 +341,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 147 tests, no quota, no network
+cargo test        # 150 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

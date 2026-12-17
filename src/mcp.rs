@@ -53,6 +53,7 @@ fn run_props() -> Vec<(&'static str, Value)> {
         ("out_name", str_prop("Name of the report file agy writes (default agy_out.md); it is not part of the patch.")),
         ("max_tokens", int_prop("Cancel the run when agy's context exceeds this many tokens.")),
         ("timeout_s", int_prop("Wall-time cap in seconds.")),
+        ("max_disk_mb", int_prop("Cap on how much the checkout plus agy's scratch /tmp may grow, in MB (default 1000; you can only lower it).")),
         ("budget_pct", int_prop("Optional: lower this run's weekly-quota limit (points). The default and the maximum are the account plan's limit, set by the human.")),
         ("check", str_prop("Verification of the output: `builtin:cited-lines` or the name of an executable in <home>/checks/. Result is stored in meta.json.")),
     ]
@@ -99,6 +100,9 @@ fn options_from(a: &Value, plan_limit: f64) -> Result<RunOptions, String> {
     }
     if let Some(n) = a.i64_of("timeout_s") {
         o.timeout_s = n.clamp(30, 7200) as u64;
+    }
+    if let Some(n) = a.i64_of("max_disk_mb") {
+        o.max_disk_mb = n.clamp(10, RunOptions::default().max_disk_mb as i64) as u64; // can only lower the default cap
     }
     if let Some(n) = a.i64_of("budget_pct") {
         o.budget_pct = (n as f64).clamp(1.0, plan_limit); // can only lower the plan limit; unset (0) means the plan limit

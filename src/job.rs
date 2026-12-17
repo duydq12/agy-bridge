@@ -48,6 +48,9 @@ pub struct JobSpec {
     pub wrapup: Duration,
     /// When a rejected tool call ended the turn, send agy back to continue this many times (zero = never).
     pub max_continues: u32,
+    /// Directories (the checkout and the run's scratch /tmp) whose total growth is capped, and the cap in MB (0 = none).
+    pub disk_dirs: Vec<PathBuf>,
+    pub max_disk_mb: u64,
 }
 
 /// One command agy ran: the exit code it reported and the checkout tree right after it.
@@ -139,6 +142,8 @@ struct Runner<'a> {
     last_reject: Option<(String, String)>,
     wrapped_up: bool,
     continues: u32,
+    disk_base: u64,
+    disk_checked: Instant,
 }
 
 const REPLY_CAP: usize = 2_000_000;
@@ -198,6 +203,11 @@ impl<'a> Runner<'a> {
                     ),
                 )
             }
+            "over_disk" => {
+                let lim = self.spec.max_disk_mb as i64;
+                let grown = (disk_total(self.spec).saturating_sub(self.disk_base) / (1024 * 1024)) as i64;
+                c.with("limit", "max_disk_mb").with("limit_value", lim).with("observed", grown).with("text", format!("disk: the checkout and its scratch /tmp grew by {} MB, past max_disk_mb={} MB", grown, lim))
+            }
             "too_many_rejections" => c.with("limit", "max_rejects").with("limit_value", self.spec.max_rejects as i64).with("observed", self.p.rejected as i64).with(
                 "text",
                 format!("rejections: {} tool calls were refused by the permission rules (max_rejects={})", self.p.rejected, self.spec.max_rejects),
@@ -223,6 +233,12 @@ impl<'a> Runner<'a> {
                 let sid = self.session.clone().unwrap_or_default();
                 let _ = self.agy.notify("session/cancel", Value::obj().with("sessionId", sid));
                 self.log(Value::obj().with("wrapup", "time is up"));
+            }
+        }
+        if self.cancel_reason.is_none() && self.spec.max_disk_mb > 0 && self.disk_checked.elapsed() > Duration::from_secs(3) {
+            self.disk_checked = Instant::now();
+            if disk_total(self.spec).saturating_sub(self.disk_base) > self.spec.max_disk_mb * 1024 * 1024 {
+                self.request_cancel("over_disk");
             }
         }
         if self.cancel_reason.is_none() {
@@ -424,6 +440,11 @@ impl<'a> Runner<'a> {
     }
 }
 
+/// Bytes in the directories whose growth is capped.
+fn disk_total(spec: &JobSpec) -> u64 {
+    spec.disk_dirs.iter().map(|d| crate::export::dir_size(d)).sum()
+}
+
 fn err_str(v: &Value) -> String {
     v.get("error").map(|e| e.to_json()).unwrap_or_else(|| "unknown error".into())
 }
@@ -475,6 +496,8 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
         last_reject: None,
         wrapped_up: false,
         continues: 0,
+        disk_base: if spec.max_disk_mb > 0 { disk_total(spec) } else { 0 },
+        disk_checked: Instant::now(),
     };
     r.start_poller();
     let res = drive(&mut r, on_progress);
@@ -565,7 +588,7 @@ fn drive(r: &mut Runner, on_progress: &mut dyn FnMut(&Progress)) -> Result<(Stri
         }
     }
     // Stopped by a limit: give agy one short last turn to write what it did (best effort, never fails the run).
-    let limit_stop = matches!(r.cancel_reason.as_deref(), Some("timeout" | "over_tokens" | "over_budget"));
+    let limit_stop = matches!(r.cancel_reason.as_deref(), Some("timeout" | "over_tokens" | "over_budget" | "over_disk"));
     if limit_stop && !r.spec.wrapup.is_zero() && !r.spec.cancel_flag.exists() {
         let cause = r.cause.as_ref().and_then(|c| c.str_of("text")).unwrap_or("a limit was reached").to_string();
         r.cancel_sent = None;

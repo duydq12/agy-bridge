@@ -104,7 +104,7 @@ impl Config {
     }
 }
 
-pub const TERMINAL: [&str; 8] = ["done", "failed", "cancelled", "timeout", "over_tokens", "over_budget", "violation", "too_many_rejections"];
+pub const TERMINAL: [&str; 9] = ["done", "failed", "cancelled", "timeout", "over_tokens", "over_budget", "over_disk", "violation", "too_many_rejections"];
 
 pub fn is_terminal(status: &str) -> bool {
     TERMINAL.contains(&status)
