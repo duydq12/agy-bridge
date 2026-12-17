@@ -6,6 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Paths left out of every snapshot, so they can neither show up in the patch nor count as changes.
+pub const NOISE: [&str; 7] = ["**/__pycache__/**", "**/*.pyc", "**/.pytest_cache/**", "**/.mypy_cache/**", "**/.ruff_cache/**", "**/node_modules/**", "**/.DS_Store"];
+
 #[derive(Debug, Clone)]
 pub struct Snap {
     pub git_dir: PathBuf,
@@ -77,6 +80,10 @@ impl Snap {
 
     fn pathspec(&self) -> Vec<String> {
         let mut v = vec![".".to_string()];
+        // Build and cache noise never belongs in a patch (binary .pyc files, test caches, installed dependencies).
+        for g in NOISE {
+            v.push(format!(":(exclude,glob){}", g));
+        }
         for e in &self.excludes {
             v.push(format!(":(exclude){}", e));
         }
