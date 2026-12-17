@@ -22,5 +22,13 @@
       ],
       "default": "pro"
     }
+  },
+  "mcpServers": {
+    "agy": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run-mcp.sh",
+      "env": {
+        "AGY_BRIDGE_PLAN": "${user_config.plan}"
+      }
+    }
   }
 }

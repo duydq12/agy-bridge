@@ -306,7 +306,8 @@ report text (up to `max_chars`) between `<<<AGY-UNTRUSTED nonce>>>` markers with
 Register it (pick one):
 
 ```sh
-# as a plugin (see Install): tools are named mcp__plugin_agy-bridge_agy__agy_run, ...
+# as a plugin (see Install; the server is declared in .claude-plugin/plugin.json, not in a root .mcp.json, which Claude Code would load as a project server
+# without ${CLAUDE_PLUGIN_ROOT} when you open this repo itself): tools are named mcp__plugin_agy-bridge_agy__agy_run, ...
 /plugin install agy-bridge@agy-bridge
 
 # without the plugin, project scope, writes .mcp.json: tools are named mcp__agy-bridge__agy_run, ...
