@@ -415,6 +415,26 @@ fn cancel_a_running_run() {
 }
 
 #[test]
+fn one_noisy_quota_reading_does_not_stop_a_run() {
+    let e = Env::new();
+    e.set_usage(35, 87);
+    let mut o = e.opts("FAKE: sleep=9");
+    o.poll_s = 1;
+    o.budget_pct = 5.0;
+    let l = core::start_run(&e.store, &o).unwrap();
+    // other agy use dips the account-wide number for less than one poll interval, again and again,
+    // with more than a poll interval between dips: no two readings in a row are over the budget
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(1900));
+        e.set_usage(28, 80);
+        std::thread::sleep(Duration::from_millis(600));
+        e.set_usage(35, 87);
+    }
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "done", "{}", m.pretty());
+}
+
+#[test]
 fn quota_budget_cancels_when_the_weekly_quota_drops() {
     let e = Env::new();
     e.set_usage(35, 87);
@@ -583,7 +603,7 @@ fn follow_continues_the_same_session_and_survives_gc() {
     assert!(!fs::read_to_string(e.store.run_dir(&l.run_id).unwrap().join("reply.md")).unwrap().contains("REPLAYED"));
 
     // gc removes the worktree; follow rebuilds it from the recorded commit
-    let (n, _) = core::gc(&e.store, 0.0, false).unwrap();
+    let (n, _) = core::gc(&e.store, 0.0, false, false).unwrap();
     assert_eq!(n, 1, "the follow run shares the parent's worktree");
     assert!(!e.store.run_dir(&id1).unwrap().join("wt").exists());
     common::git(&e.repo, &["commit", "-q", "--allow-empty", "-m", "later"]);
@@ -631,13 +651,26 @@ fn gc_removes_whole_runs_but_never_active_ones() {
     let done = e.run_to_end(&e.opts("one"));
     let active = core::start_run(&e.store, &e.opts("FAKE: sleep=20")).unwrap();
     let before: Vec<String> = e.store.list().iter().map(|m| format!("{} {} err={:?} pid={:?}", m.str_of("run_id").unwrap_or("?"), st(m), m.str_of("error"), m.get("worker_pid"))).collect();
-    let (n, _) = core::gc(&e.store, 0.0, true).unwrap();
+    let (n, _) = core::gc(&e.store, 0.0, true, false).unwrap();
     assert_eq!(n, 1, "runs before gc: {:?}; now {}", before, agy_bridge::util::now_secs());
     assert!(e.store.read_meta(done.str_of("run_id").unwrap()).is_err());
     assert!(e.store.read_meta(&active.run_id).is_ok());
     core::cancel_run(&e.store, &active.run_id).unwrap();
     let m = core::wait_run(&e.store, &active.run_id, Duration::from_secs(30)).unwrap();
     assert!(store::is_terminal(m.str_of("status").unwrap()));
+}
+
+#[test]
+fn gc_keeps_agys_scratch_unless_asked() {
+    let e = Env::new();
+    let done = e.run_to_end(&e.opts("one"));
+    let dir = e.store.run_dir(done.str_of("run_id").unwrap()).unwrap();
+    fs::write(dir.join("scratch").join("solution.py"), "x = 1\n").unwrap();
+    core::gc(&e.store, 0.0, false, false).unwrap();
+    assert!(dir.join("scratch").join("solution.py").exists(), "plain gc must not touch agy's scratch");
+    core::gc(&e.store, 0.0, false, true).unwrap();
+    assert!(!dir.join("scratch").exists());
+    assert!(dir.join("meta.json").exists(), "the run itself stays");
 }
 
 #[test]

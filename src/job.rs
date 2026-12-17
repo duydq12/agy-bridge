@@ -130,6 +130,8 @@ struct Runner<'a> {
     cancel_sent: Option<Instant>,
     poll_rx: Option<Receiver<u32>>,
     poll_stop: Arc<AtomicBool>,
+    /// Quota readings in a row that were at or past the budget.
+    over_reads: u32,
     weekly_now: Option<u32>,
     last_progress: Instant,
     exec_cmds: HashMap<String, String>,
@@ -147,6 +149,8 @@ struct Runner<'a> {
 }
 
 const REPLY_CAP: usize = 2_000_000;
+/// The weekly quota is read as a whole-number percentage of the whole account, so the budget only stops a run after this many readings in a row at or past it.
+const BUDGET_CONFIRMATIONS: u32 = 2;
 
 impl<'a> Runner<'a> {
     fn log(&mut self, v: Value) {
@@ -194,7 +198,7 @@ impl<'a> Runner<'a> {
                 c.with("limit", "budget_pct").with("limit_value", lim).with("observed", dropped).with("weekly_at_start", base).with("weekly_now", now).with(
                     "text",
                     format!(
-                        "budget: the weekly quota of {} fell from {}% to {}% left ({} points) since the run started, reaching this run's budget of {:.0} points. The account is not out of quota; the drop is measured on the whole account, so other agy use at the same time counts too",
+                        "budget: the weekly quota of {} fell from {}% to {}% left ({} points) since the run started, reaching this run's budget of {:.0} points, and two readings in a row agreed. The account is not out of quota; the drop is measured on the whole account, so other agy use at the same time counts too",
                         quota::group_for_model(&self.spec.model),
                         base.map(|b| b.to_string()).unwrap_or_else(|| "?".into()),
                         now.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
@@ -221,6 +225,11 @@ impl<'a> Runner<'a> {
         if let Some(rx) = &self.poll_rx {
             while let Ok(w) = rx.try_recv() {
                 self.weekly_now = Some(w);
+                // the quota is an integer percentage of a whole account, so one reading is noisy: count readings in a row
+                match self.spec.baseline_weekly {
+                    Some(base) if self.spec.budget_pct > 0.0 && (base as f64 - w as f64) >= self.spec.budget_pct => self.over_reads += 1,
+                    _ => self.over_reads = 0,
+                }
             }
         }
         if let (Some(base), Some(now)) = (self.spec.baseline_weekly, self.weekly_now) {
@@ -248,10 +257,8 @@ impl<'a> Runner<'a> {
                 self.request_cancel("timeout");
             } else if self.spec.max_tokens > 0 && self.p.context > self.spec.max_tokens {
                 self.request_cancel("over_tokens");
-            } else if let (Some(base), Some(now)) = (self.spec.baseline_weekly, self.weekly_now) {
-                if self.spec.budget_pct > 0.0 && (base as f64 - now as f64) >= self.spec.budget_pct {
-                    self.request_cancel("over_budget");
-                }
+            } else if self.over_reads >= BUDGET_CONFIRMATIONS {
+                self.request_cancel("over_budget");
             }
         }
         if let Some(sent) = self.cancel_sent {
@@ -485,6 +492,7 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
         cancel_sent: None,
         poll_rx: None,
         poll_stop: Arc::new(AtomicBool::new(false)),
+        over_reads: 0,
         weekly_now: None,
         last_progress: Instant::now(),
         exec_cmds: HashMap::new(),

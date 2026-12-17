@@ -1116,7 +1116,7 @@ pub fn list_runs(store: &Store, task: Option<&str>, limit: usize) -> Vec<Value> 
         .collect()
 }
 
-pub fn gc(store: &Store, older_than_days: f64, remove_runs: bool) -> Result<(usize, u64), String> {
+pub fn gc(store: &Store, older_than_days: f64, remove_runs: bool, remove_scratch: bool) -> Result<(usize, u64), String> {
     let cutoff = util::now_secs() - older_than_days * 86_400.0;
     let (mut n, mut bytes) = (0usize, 0u64);
     for m in store.list() {
@@ -1132,10 +1132,24 @@ pub fn gc(store: &Store, older_than_days: f64, remove_runs: bool) -> Result<(usi
             bytes += export::dir_size(&dir);
             store::remove_dir_quiet(&dir);
             n += 1;
-        } else if dir.join("wt").is_dir() {
-            bytes += export::dir_size(&dir.join("wt"));
-            store::remove_dir_quiet(&dir.join("wt"));
-            n += 1;
+        } else {
+            // worktrees always; agy's scratch /tmp (its scripts and results, not in the patch) only when asked
+            let mut parts = vec!["wt"];
+            if remove_scratch {
+                parts.push("scratch");
+            }
+            let mut any = false;
+            for part in parts {
+                let d = dir.join(part);
+                if d.is_dir() {
+                    bytes += export::dir_size(&d);
+                    store::remove_dir_quiet(&d);
+                    any = true;
+                }
+            }
+            if any {
+                n += 1;
+            }
         }
     }
     Ok((n, bytes))

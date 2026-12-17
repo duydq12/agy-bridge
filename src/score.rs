@@ -144,6 +144,8 @@ pub struct ScoreResult {
     pub score: Option<f64>,
     pub exit: Option<i32>,
     pub timed_out: bool,
+    /// Stopped because the run ended while the scorer was still working.
+    pub aborted: bool,
     /// What the scorer printed (kept on the host in score.log, NEVER sent to agy).
     pub log: String,
 }
@@ -166,6 +168,11 @@ fn read_capped<R: Read + Send + 'static>(mut r: R) -> JoinHandle<Vec<u8>> {
 
 /// Run the scorer once on `checkout`.
 pub fn run_scorer(cfg: &BoxCfg, sc: &Scorer, checkout: &Path, timeout: Duration) -> ScoreResult {
+    run_scorer_until(cfg, sc, checkout, timeout, None)
+}
+
+/// Like `run_scorer`, but gives up (and kills the scorer box) as soon as `abort` is set: a run that ended must not wait for a slow scorer.
+pub fn run_scorer_until(cfg: &BoxCfg, sc: &Scorer, checkout: &Path, timeout: Duration, abort: Option<&AtomicBool>) -> ScoreResult {
     let mut res = ScoreResult::default();
     let mut c = Command::new(&cfg.bwrap);
     c.args(sandbox::score_args(cfg, &sc.data, checkout)).args(["sh", "-c", &sc.cmd]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -183,6 +190,12 @@ pub fn run_scorer(cfg: &BoxCfg, sc: &Scorer, checkout: &Path, timeout: Duration)
         match child.try_wait() {
             Ok(Some(st)) => {
                 res.exit = st.code();
+                break;
+            }
+            Ok(None) if abort.map(|a| a.load(Ordering::Relaxed)).unwrap_or(false) => {
+                res.aborted = true;
+                let _ = child.kill();
+                let _ = child.wait();
                 break;
             }
             Ok(None) if t0.elapsed() > timeout => {
@@ -280,7 +293,10 @@ pub fn start_watcher(store: &Store, run_id: &str, sc: Scorer, checkout: PathBuf,
                 let (text, score, log) = if calls > max_calls {
                     (format!("refused: all {} score calls of this run are used", max_calls), None, "refused (call cap)".to_string())
                 } else {
-                    let r = run_scorer(&cfg, &sc, &checkout, SCORER_TIMEOUT);
+                    let r = run_scorer_until(&cfg, &sc, &checkout, SCORER_TIMEOUT, Some(&stop2));
+                    if r.aborted {
+                        break;
+                    }
                     match r.score {
                         Some(v) => (format!("{}  (call {} of {})", format_score(v), calls, max_calls), Some(v), r.log),
                         None => (
@@ -428,6 +444,36 @@ mod tests {
         }
         let out = child.wait_with_output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "score=0.6000  (call 1 of 20)", "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A run that ended must not wait for a slow scorer: raising `abort` kills the scorer box at once.
+    #[test]
+    fn a_slow_scorer_is_stopped_when_the_run_ends() {
+        let Some(bwrap) = sandbox::which("bwrap") else {
+            eprintln!("SKIPPED a_slow_scorer_is_stopped_when_the_run_ends: bwrap not installed");
+            return;
+        };
+        let d = tmp("abort");
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/root".into()));
+        let c = BoxCfg { bwrap, agy: "/usr/bin/true".into(), home, login_home: d.join("login"), ro: vec![], skills: None };
+        let (data, checkout) = (d.join("data"), d.join("checkout"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&checkout).unwrap();
+        let sc = Scorer { name: "slow".into(), cmd: "sleep 60".into(), data };
+        let abort = Arc::new(AtomicBool::new(false));
+        let a2 = abort.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            a2.store(true, Ordering::Relaxed);
+        });
+        let t0 = Instant::now();
+        let r = run_scorer_until(&c, &sc, &checkout, Duration::from_secs(120), Some(&abort));
+        if r.log.contains("namespace") {
+            eprintln!("SKIPPED a_slow_scorer_is_stopped_when_the_run_ends: user namespaces unavailable");
+            return;
+        }
+        assert!(r.aborted && r.score.is_none(), "{:?}", r.log);
+        assert!(t0.elapsed() < Duration::from_secs(10), "took {:?}", t0.elapsed());
     }
 
     #[test]

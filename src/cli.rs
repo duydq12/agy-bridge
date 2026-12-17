@@ -14,7 +14,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const BOOL_FLAGS: [&str; 15] = ["no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
+const BOOL_FLAGS: [&str; 16] = ["scratch", "no-wait", "json", "allow-spend", "allow-hits", "runs", "out", "help", "quiet", "keep", "full", "agy-sessions", "yes", "follow", "all", "redact"];
 
 const HELP: &str = "agy-bridge: delegate coding tasks from Claude Code to Antigravity (agy) inside a box
 
@@ -40,7 +40,7 @@ USAGE
   agy-bridge box check|show (is the box ready? print exactly how agy is started)
   agy-bridge scorers list | add NAME --cmd COMMAND --data DIR   (held-out scorers: labels agy never sees; see README)
   agy-bridge skills list|pin (the hash-pinned skills allowlist: by default agy sees none of your skills or plugins)
-  agy-bridge gc      [--older-than DAYS] [--runs]   (remove checkouts, or whole runs)
+  agy-bridge gc      [--older-than DAYS] [--runs | --scratch]   (remove checkouts; with --scratch also agy's /tmp; --runs removes whole runs)
   agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy conversations WE created; dry run without --yes)
   agy-bridge mcp                                    (MCP server on stdio)
   agy-bridge check cited-lines [--file OUT] [--root DIR]
@@ -434,8 +434,8 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
         }
         "gc" => {
             let days = a.num::<f64>("older-than")?.unwrap_or(0.0);
-            let (n, bytes) = core::gc(&store, days, a.flag("runs"))?;
-            println!("removed {} {} ({} KB)", n, if a.flag("runs") { "runs" } else { "worktrees" }, bytes / 1024);
+            let (n, bytes) = core::gc(&store, days, a.flag("runs"), a.flag("scratch"))?;
+            println!("removed {} {} ({} KB)", n, if a.flag("runs") { "runs" } else if a.flag("scratch") { "worktrees and scratch dirs" } else { "worktrees" }, bytes / 1024);
             Ok(0)
         }
         "verify" => {

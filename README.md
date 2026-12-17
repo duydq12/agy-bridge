@@ -94,7 +94,7 @@ agy-bridge council --models hydrogen-high,neon-high --prompt TEXT   # same task 
 agy-bridge usage   [--json]
 agy-bridge box login | check | show               # the box's own agy sign-in; readiness; the exact bwrap command line
 agy-bridge skills list | pin                      # the hash-pinned skills allowlist (CLI only, never over MCP)
-agy-bridge gc      [--older-than DAYS] [--runs]
+agy-bridge gc      [--older-than DAYS] [--runs | --scratch]
 agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   # clean agy conversations we created (dry run without --yes)
 agy-bridge mcp                                    # MCP server on stdio
 agy-bridge check cited-lines [--file OUT] [--root DIR]
@@ -156,7 +156,7 @@ One setting, three tiers. Set it once for your account (`AGY_BRIDGE_PLAN=starter
 | `max` | 10 |
 
 This is the default budget of every run, over MCP too. It is enforced twice: a run whose estimated cost is above it is refused up front, and while a run is going
-the weekly quota is polled and the run is cancelled (`over_budget`) once the quota has dropped by that many points. `--budget PCT` (CLI) or `budget_pct` (MCP) can only choose
+the weekly quota is polled and the run is cancelled (`over_budget`) once two readings in a row show the quota has dropped by that many points (the quota is a whole-number percentage of the whole account, so one reading alone is too noisy to stop a run on). `--budget PCT` (CLI) or `budget_pct` (MCP) can only choose
 a **lower** number for one run; Claude cannot exceed the plan, a human can on the CLI with `--budget` and `--allow-spend`. **In a plugin install the plan is a plugin option** (`userConfig`, a picker with `starter`, `pro`, `max`, default `pro`; needs Claude Code 2.1.271+). The default
 means the install does not ask; pick or change it with `/plugin configure agy-bridge@agy-bridge` (or `claude plugin install agy-bridge@agy-bridge --config plan=starter`,
 or `claude plugin configure agy-bridge@agy-bridge`), then `/reload-plugins` or `/mcp` to reconnect. Claude Code stores it under `pluginConfigs` in your `settings.json` and
@@ -176,7 +176,7 @@ to continue (`--max-continues`, default 3). Every refusal is a `REJECTED` line i
 **Where agy's work is.** In the box, `/tmp` is the run's `scratch/` directory, so the scripts and results agy leaves there are not lost when the box exits (before, `/tmp` was a
 private tmpfs: a run that did its work in `/tmp/*.py` looked empty). Only the checkout becomes the patch, so the prompt tells agy to write anything that matters inside the
 checkout; what it still leaves in `/tmp` is listed in a warning and in `agy_result` / `agy_status`, with the run directory and what it holds (`commands.log`, `out.md`, `patch.diff`,
-`scratch/`, `log.ndjson`). A follow-up starts with a copy of its parent's `scratch/` (up to 200 MB). `gc --runs` removes it with the run.
+`scratch/`, `log.ndjson`). A follow-up starts with a copy of its parent's `scratch/` (up to 200 MB). `gc --scratch` removes it (and the checkouts) of finished runs, `gc --runs` removes it with the run; plain `gc` keeps it because it holds agy's work that is not in the patch.
 
 While a run works, `agy_status` (and `show`) report the commands run so far, the last command with its exit code and last output line, the context size and the quota spent so far
 (updated every few seconds; the quota every `poll_s`). A follow-up inherits the old context, so `--max-new-tokens N` / `max_new_tokens` caps how much it may *grow*.
@@ -364,7 +364,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 161 tests, no quota, no network
+cargo test        # 165 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL
