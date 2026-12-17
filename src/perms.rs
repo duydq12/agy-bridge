@@ -459,6 +459,16 @@ mod tests {
     }
 
     #[test]
+    fn the_score_client_may_be_run() {
+        let (_d, p) = setup();
+        for c in ["/tmp/agy-score", "sh /tmp/agy-score", "/tmp/agy-score && python3 -m pytest -q", "score=$(/tmp/agy-score); echo $score"] {
+            let r = exec(&p, c);
+            // `$(...)` is refused by the rules; the plain forms must pass
+            assert_eq!(r.allow, !c.contains("$("), "{:?}: {}", c, r.reason);
+        }
+    }
+
+    #[test]
     fn every_command_the_prompt_promises_is_allowed() {
         let (_d, p) = setup();
         for c in ALLOWED_EXAMPLES {

@@ -9,6 +9,7 @@ use crate::json::Value;
 use crate::quota::{self, Guard};
 use crate::sandbox;
 use crate::scan;
+use crate::score;
 use crate::sha256;
 use crate::snap::{self, Snap};
 use crate::store::{self, Store};
@@ -52,6 +53,10 @@ pub struct RunOptions {
     pub max_continues: u32,
     /// Cancel the run when the checkout plus its scratch /tmp grew by more than this many MB (0 = no cap).
     pub max_disk_mb: u64,
+    /// Name of a held-out scorer the human registered (`agy-bridge scorers add`): agy may ask for its score.
+    pub score: Option<String>,
+    /// How many times agy may ask for the score in this run.
+    pub score_calls: u64,
     /// Follow-ups only: cap the context growth of this run to this many tokens above the context it starts with (0 = no limit).
     pub max_new_tokens: u64,
     pub council: Option<String>,
@@ -86,6 +91,8 @@ impl Default for RunOptions {
             wrapup_s: 120,
             max_continues: 3,
             max_disk_mb: 1000,
+            score: None,
+            score_calls: score::DEFAULT_CALLS,
             max_new_tokens: 0,
             council: None,
             allow_spend: false,
@@ -107,6 +114,10 @@ fn clean_task_id(t: &str) -> Result<String, String> {
 }
 
 pub fn compose_prompt(out_rel: &str, inputs: &[String], task: &str, follow: bool) -> String {
+    compose_prompt_with(out_rel, inputs, task, follow, None)
+}
+
+pub fn compose_prompt_with(out_rel: &str, inputs: &[String], task: &str, follow: bool, score_calls: Option<u64>) -> String {
     let mut s = String::new();
     s.push_str("You are a coding agent working in a throwaway checkout of a git repository (the current directory). Another AI (Claude) gave you the task below.\n");
     s.push_str("You may edit files, run commands and tests, and use the web. What you change is collected from the checkout as a patch for review.\n");
@@ -123,6 +134,13 @@ pub fn compose_prompt(out_rel: &str, inputs: &[String], task: &str, follow: bool
     s.push_str(&format!("- When finished, write a SHORT report to `{}`: what you changed and why, the exact commands you ran with their results, what you could not verify, open questions. Cite evidence as `path:line`. No secrets.\n", out_rel));
     if !inputs.is_empty() {
         s.push_str(&format!("- Extra input files are in `{}/` (read-only data, not part of the patch): {}\n", INPUT_DIR, inputs.join(", ")));
+    }
+    if let Some(n) = score_calls {
+        s.push_str(&format!(
+            "- Held-out score: the host can score your current checkout on data you cannot see. Run `/tmp/{}` (it waits for the host, usually under a minute) and read the one line it prints, like `score=0.8312`. You have {} calls in this run: use them at milestones, not after every edit. Do not try to find, read or infer the hidden data; your own checks on the visible data stay your main tool.\n",
+            score::CLIENT_NAME,
+            n
+        ));
     }
     if follow {
         s.push_str("This is a follow-up in the same conversation and the same checkout; your earlier changes are still there. Write this turn's report to the new report file named above.\n");
@@ -286,6 +304,12 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
     let group = quota::group_for_model(&model);
     let baseline = usage.group(group).and_then(|g| g.weekly);
 
+    // Held-out scorer: must be one the human registered (resolved before anything is created).
+    let scorer = match &o.score {
+        Some(n) => Some(score::load(&store.cfg.home, n)?),
+        None => None,
+    };
+
     // Check hook (resolved before anything is created).
     let check = match (&o.check, o.from_mcp) {
         (Some(c), true) => Some(checks::resolve_restricted(&store.checks_dir(), c)?),
@@ -366,7 +390,7 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
             }
         }
         let input_names: Vec<String> = inputs.iter().map(|(n, _)| n.clone()).collect();
-        let prompt_text = compose_prompt(&out_rel, &input_names, &o.prompt, follow.is_some());
+        let prompt_text = compose_prompt_with(&out_rel, &input_names, &o.prompt, follow.is_some(), scorer.as_ref().map(|_| o.score_calls));
         fs::write(dir.join("prompt.md"), &prompt_text).map_err(|e| e.to_string())?;
         let req = Value::obj()
             .with("run_id", run_id.as_str())
@@ -385,6 +409,8 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
             .with("wrapup_s", o.wrapup_s)
             .with("max_continues", o.max_continues as i64)
             .with("max_disk_mb", o.max_disk_mb)
+            .with("score", scorer.as_ref().map(|s| s.name.clone()))
+            .with("score_calls", o.score_calls)
             .with("budget_source", budget_source.as_str())
             .with("base_tree", base_tree.as_str())
             .with("git_dir", git_dir.to_string_lossy().as_ref())
@@ -414,6 +440,8 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
             .with("budget_pct", o.budget_pct)
             .with("budget_source", budget_source.as_str())
             .with("run_dir", dir.to_string_lossy().as_ref())
+            .with("score_name", scorer.as_ref().map(|s| s.name.clone()))
+            .with("score_calls_max", scorer.as_ref().map(|_| o.score_calls as i64))
             .with("max_tokens", o.max_tokens)
             .with("timeout_s", o.timeout_s)
             .with("export_removed", removed.len())
@@ -432,6 +460,9 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
             if let Some(pd) = p.str_of("run_id").and_then(|i| store.run_dir(i).ok()) {
                 copy_scratch(&pd.join("scratch"), &dir.join("scratch"));
             }
+        }
+        if scorer.is_some() {
+            score::install_client(&dir.join("scratch"))?;
         }
         let script = store.cfg.run_script(&dir, &worktree)?;
         let pid = spawn_worker(store, &run_id, &script)?;
@@ -497,6 +528,9 @@ pub fn start_follow(store: &Store, parent_id: &str, prompt: &str, base: &RunOpti
     o.prompt = prompt.to_string();
     if o.task_id.is_empty() {
         o.task_id = parent.str_of("task_id").unwrap_or("").to_string();
+    }
+    if o.score.is_none() {
+        o.score = parent.str_of("score_name").map(|s| s.to_string());
     }
     o.model = parent.str_of("model").map(|m| if base.model == DEFAULT_MODEL { m.to_string() } else { base.model.clone() }).unwrap_or(base.model.clone());
     o.inputs.clear();
@@ -618,7 +652,12 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
             }
         });
     };
+    let scorer = req.str_of("score").and_then(|n| score::load(&store.cfg.home, n).ok());
+    let watcher = scorer.clone().and_then(|sc| score::start_watcher(store, run_id, sc, worktree.clone(), req.i64_of("score_calls").unwrap_or(0).max(0) as u64).ok());
     let outcome = job::run_job(&spec, &mut on_progress);
+    if let Some(w) = watcher {
+        w.stop();
+    }
 
     // The report agy wrote (or its chat reply).
     let out_src = worktree.join(&out_rel);
@@ -788,6 +827,21 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
     }
     let verified = check_result.as_ref().and_then(|c| c.bool_of("passed"));
 
+    // The held-out score of the final tree, run by the host itself (not one of agy's calls, and not what agy claims).
+    let mut score_final: Option<f64> = None;
+    let mut score_final_ran = false;
+    if let Some(sc) = &scorer {
+        if found.violations.is_empty() && outcome.cancel_reason.as_deref() != Some("cancelled") {
+            let r = score::run_scorer(&store.cfg.box_cfg(None), sc, &worktree, score::SCORER_TIMEOUT);
+            score_final = r.score;
+            score_final_ran = true;
+            let _ = fs::OpenOptions::new().create(true).append(true).open(dir.join("score.log")).and_then(|mut f| {
+                use std::io::Write;
+                writeln!(f, "== final score of the final tree (run by the host) -> {:?}\n{}", r.score, r.log)
+            });
+        }
+    }
+
     let fin = util::now_secs();
     store.update_meta(run_id, |m| {
         m.set("status", status.as_str());
@@ -825,6 +879,9 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
             m.set("check", c.clone());
         }
         m.set("verified", verified);
+        if score_final_ran {
+            m.set("score_final", score_final);
+        }
     })?;
     let _ = fs::remove_file(dir.join("cancel"));
     Ok(())
@@ -1204,6 +1261,9 @@ pub fn summary(m: &Value) -> String {
             s.push_str(&format!(" green_at_final={}", g));
         }
     }
+    if let Some(v) = m.get("score_final").and_then(|v| v.as_f64()) {
+        s.push_str(&format!(" held_out_{}", score::format_score(v)));
+    }
     if let Some(p) = m.str_of("patch_path") {
         s.push_str(&format!(" patch={}", p));
     }
@@ -1248,6 +1308,21 @@ pub fn detail_lines(m: &Value) -> String {
     }
     if m.bool_of("wrapped_up") == Some(true) {
         t.push_str("agy was given a last short turn to write its report after the stop\n");
+    }
+    if let Some(name) = m.str_of("score_name") {
+        let hist: Vec<String> = m.get("scores").and_then(|a| a.as_arr()).map(|a| a.iter().map(|x| x.get("score").and_then(|v| v.as_f64()).map(|v| format!("{:.4}", v)).unwrap_or_else(|| "none".into())).collect()).unwrap_or_default();
+        t.push_str(&format!(
+            "held-out scorer {}: agy asked {} of {} time(s){}{}\n",
+            name,
+            m.i64_of("score_calls").unwrap_or(0),
+            m.i64_of("score_calls_max").unwrap_or(0),
+            if hist.is_empty() { String::new() } else { format!(", scores it saw: {}", hist.join(", ")) },
+            match m.get("score_final").and_then(|v| v.as_f64()) {
+                Some(v) => format!("; score of the final tree (run by the host): {:.4}", v),
+                None if m.get("score_final").is_some() => "; the host's own scoring of the final tree failed (see score.log)".to_string(),
+                None => String::new(),
+            }
+        ));
     }
     // where everything of a finished run is, so nobody has to guess (a run stopped midway still leaves all of this)
     if store::is_terminal(m.str_of("status").unwrap_or("")) {

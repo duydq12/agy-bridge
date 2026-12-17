@@ -24,6 +24,7 @@ USAGE
                      [--budget PCT (default: the plan limit)] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N]
                      [--wrapup SEC (a last turn to write the report after a limit stop; default 120, 0 = none)] [--max-continues N (send agy back after a refused call; default 3)]
                      [--max-disk-mb MB (cap on the growth of the checkout plus its /tmp; default 1000, 0 = none)]
+                     [--score NAME (let agy ask for the held-out score of a registered scorer)] [--score-calls N (default 20)]
                      [--allow-spend] [--allow-hits]
                      [--no-wait] [--json]
   agy-bridge verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
@@ -37,6 +38,7 @@ USAGE
   agy-bridge usage   [--json]
   agy-bridge box login      (sign agy in INSIDE the box, once: separate from your keyring)
   agy-bridge box check|show (is the box ready? print exactly how agy is started)
+  agy-bridge scorers list | add NAME --cmd COMMAND --data DIR   (held-out scorers: labels agy never sees; see README)
   agy-bridge skills list|pin (the hash-pinned skills allowlist: by default agy sees none of your skills or plugins)
   agy-bridge gc      [--older-than DAYS] [--runs]   (remove checkouts, or whole runs)
   agy-bridge gc --agy-sessions [--older-than DAYS] [--yes]   (clean the agy conversations WE created; dry run without --yes)
@@ -155,6 +157,10 @@ fn run_options(a: &Args, need_prompt: bool) -> Result<RunOptions, String> {
     }
     if let Some(n) = a.num::<u64>("max-rejects")? {
         o.max_rejects = n;
+    }
+    o.score = a.get("score").cloned();
+    if let Some(n) = a.num::<u64>("score-calls")? {
+        o.score_calls = n;
     }
     if let Some(n) = a.num::<u64>("max-disk-mb")? {
         o.max_disk_mb = n;
@@ -476,6 +482,28 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                 Ok(0)
             }
             _ => Err("usage: agy-bridge skills list|pin".into()),
+        },
+        "scorers" => match a.pos.first().map(|s| s.as_str()) {
+            Some("list") => {
+                let v = crate::score::list(&store.cfg.home);
+                println!("registered in {}", crate::score::scorers_dir(&store.cfg.home).display());
+                for s in &v {
+                    println!("{}  cmd: {}  data: {} ({} KB)", s.name, s.cmd, s.data.display(), crate::export::dir_size(&s.data) / 1024);
+                }
+                if v.is_empty() {
+                    println!("(none) register one: agy-bridge scorers add NAME --cmd 'python3 score.py' --data DIR");
+                }
+                Ok(0)
+            }
+            Some("add") => {
+                let name = a.pos.get(1).ok_or("usage: agy-bridge scorers add NAME --cmd COMMAND --data DIR")?;
+                let cmd = a.get("cmd").ok_or("give --cmd COMMAND (it runs in the data directory; it must print a last line `score=<number>`)")?;
+                let data = a.get("data").ok_or("give --data DIR (labels and the scoring harness: agy never sees it)")?;
+                crate::score::add(&store.cfg.home, name, cmd, std::path::Path::new(data))?;
+                println!("registered scorer {}. Use it with: agy-bridge run --score {} ...\nThe command runs in a box without network, with the data and the checkout read-only ($SCORE_DATA, $AGY_CHECKOUT); agy only ever sees the line `score=<number>`.", name, name);
+                Ok(0)
+            }
+            _ => Err("usage: agy-bridge scorers list | scorers add NAME --cmd COMMAND --data DIR".into()),
         },
         "mcp" => {
             mcp::serve(store);

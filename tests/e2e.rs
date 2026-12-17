@@ -1010,3 +1010,104 @@ fn the_default_disk_cap_leaves_normal_runs_alone() {
     let m = e.run_to_end(&e.opts("FAKE: bloat=2"));
     assert_eq!(st(&m), "done", "{}", m.pretty());
 }
+
+fn register_scorer(e: &Env) {
+    let data = e.root.join("scorer_src");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("labels.txt"), "TOP-SECRET-LABELS 1 0 1\n").unwrap();
+    // a scorer that is careless on purpose: it prints the labels to stdout and stderr; only the last score= line may get out
+    fs::write(data.join("score.sh"), "echo \"labels: $(cat labels.txt)\"\necho \"trace: $(cat labels.txt)\" >&2\necho score=0.75\n").unwrap();
+    agy_bridge::score::add(&e.store.cfg.home, "demo", "sh score.sh", &data).unwrap();
+}
+
+fn ask_score(scratch: &std::path::Path) -> String {
+    let out = std::process::Command::new("sh")
+        .arg(scratch.join("agy-score"))
+        .env("AGY_SCORE_DIR", scratch.join(".agy-score"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn agy_gets_the_held_out_score_and_nothing_else() {
+    let e = Env::new();
+    register_scorer(&e);
+    let mut o = e.opts("FAKE: late_sleep=8");
+    o.score = Some("demo".into());
+    o.score_calls = 2;
+    let l = core::start_run(&e.store, &o).unwrap();
+    let dir = e.store.run_dir(&l.run_id).unwrap();
+    let scratch = dir.join("scratch");
+    let t0 = Instant::now();
+    while !scratch.join("agy-score").exists() {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let a1 = ask_score(&scratch);
+    let a2 = ask_score(&scratch);
+    let a3 = ask_score(&scratch);
+    assert_eq!(a1, "score=0.7500  (call 1 of 2)");
+    assert_eq!(a2, "score=0.7500  (call 2 of 2)");
+    assert!(a3.starts_with("refused: all 2 score calls"), "{}", a3);
+    for a in [&a1, &a2, &a3] {
+        assert!(!a.contains("SECRET") && !a.contains("labels") && !a.contains("trace"), "the labels leaked to agy: {}", a);
+    }
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "done", "{}", m.pretty());
+    assert_eq!(m.i64_of("score_calls"), Some(2));
+    assert_eq!(m.i64_of("score_refused"), Some(1));
+    assert_eq!(m.get("scores").and_then(|a| a.as_arr()).map(|a| a.len()), Some(3));
+    // the host scored the final tree itself: not one of agy's calls
+    assert_eq!(m.get("score_final").and_then(|v| v.as_f64()), Some(0.75), "{}", m.pretty());
+    let line = core::summary(&m);
+    assert!(line.contains("held_out_score=0.7500"), "{}", line);
+    let d = core::detail_lines(&m);
+    assert!(d.contains("held-out scorer demo: agy asked 2 of 2") && d.contains("score of the final tree (run by the host): 0.7500"), "{}", d);
+    // what the scorer printed stays on the host, in the run directory
+    let log = fs::read_to_string(dir.join("score.log")).unwrap();
+    assert!(log.contains("TOP-SECRET-LABELS"));
+    // agy's checkout, its /tmp and its prompt never held the data
+    let prompt = fs::read_to_string(e.state.join("prompts").join("1.txt")).unwrap();
+    assert!(prompt.contains("/tmp/agy-score") && prompt.contains("You have 2 calls") && !prompt.contains("SECRET"), "{}", prompt);
+    assert!(!dir.join("wt").join("labels.txt").exists());
+}
+
+#[test]
+fn a_scorer_that_fails_says_only_that_it_failed() {
+    let e = Env::new();
+    let data = e.root.join("bad_src");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("labels.txt"), "TOP-SECRET-LABELS\n").unwrap();
+    agy_bridge::score::add(&e.store.cfg.home, "bad", "echo \"AssertionError: $(cat labels.txt)\" >&2; exit 3", &data).unwrap();
+    let mut o = e.opts("FAKE: late_sleep=6");
+    o.score = Some("bad".into());
+    let l = core::start_run(&e.store, &o).unwrap();
+    let scratch = e.store.run_dir(&l.run_id).unwrap().join("scratch");
+    let t0 = Instant::now();
+    while !scratch.join("agy-score").exists() {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let a = ask_score(&scratch);
+    assert!(a.starts_with("no score: the scorer failed (exit 3)") && !a.contains("SECRET") && !a.contains("Assertion"), "{}", a);
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "done");
+    assert_eq!(m.get("score_final").map(|v| v.as_f64()), Some(None)); // ran, no number
+    assert!(core::detail_lines(&m).contains("failed"), "{}", core::detail_lines(&m));
+}
+
+#[test]
+fn only_registered_scorers_can_be_used() {
+    let e = Env::new();
+    register_scorer(&e);
+    let mut o = e.opts("hi");
+    o.score = Some("nope".into());
+    let err = core::start_run(&e.store, &o).unwrap_err();
+    assert!(err.contains("no scorer named") && err.contains("registered: demo"), "{}", err);
+    o.score = Some("../demo".into());
+    assert!(core::start_run(&e.store, &o).is_err());
+    // without --score nothing is installed and the prompt does not mention it
+    let m = e.run_to_end(&e.opts("hi"));
+    assert!(!e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("scratch/agy-score").exists());
+}

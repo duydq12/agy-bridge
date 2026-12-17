@@ -13,6 +13,7 @@ pub mod perms;
 pub mod quota;
 pub mod sandbox;
 pub mod scan;
+pub mod score;
 pub mod sha256;
 pub mod shell;
 pub mod snap;

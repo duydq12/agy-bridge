@@ -218,6 +218,10 @@ fn refusals_are_tool_errors_not_protocol_errors() {
     let (t, err) = m.tool("agy_run", args("mail jane.doe@corp.io"));
     assert!(err && t.contains("email"), "{}", t);
     let mut a = args("x");
+    a.set("score", "made-up"); // MCP can only name a scorer the human registered
+    let (t, err) = m.tool("agy_run", a);
+    assert!(err && t.contains("no scorer named") && t.contains("registered: none"), "{}", t);
+    let mut a = args("x");
     a.set("check", "rm -rf /");
     let (t, err) = m.tool("agy_run", a);
     assert!(err && t.contains("not allowed over MCP"), "{}", t);

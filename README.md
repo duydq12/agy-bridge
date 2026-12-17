@@ -184,6 +184,29 @@ A run that writes too much is stopped too: the checkout plus its `/tmp` may grow
 The prompt lists commands that are fine (each one checked by a test against the rules), so agy does not have to guess what the box accepts.
 `__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules` and `.DS_Store` never count as changes and never enter a patch.
 
+### Held-out scoring
+
+For a task where overfitting is the risk (the labels you grade on must stay hidden), register a **scorer**: a command plus a data directory (labels, harness) that agy never sees.
+
+```bash
+agy-bridge scorers add myscore --cmd 'python3 score.py' --data ./scorer_data   # copies the data (no symlinks) to <home>/scorers/myscore/
+agy-bridge scorers list
+agy-bridge run --score myscore --score-calls 10 --prompt "..."                 # MCP: agy_run {score: "myscore", score_calls: 10}
+```
+
+* Only the human registers scorers (CLI). MCP can only name a registered one (an unknown name is refused with the list) and can only lower `score_calls` (default 20).
+* The command runs in `$SCORE_DATA` (the data directory) and reads the checkout at `$AGY_CHECKOUT`; its **last stdout line must be `score=<number>`**.
+* In agy's box the data does not exist. The prompt tells agy to run `/tmp/agy-score`; it writes a request file in its `/tmp` (the run's `scratch/`), the worker outside
+  the box sees it, runs the scorer in a **second box** (no network, throwaway `/tmp` and `$HOME`, the checkout and the data read-only) and writes back exactly one line:
+  `score=0.8312  (call 2 of 20)`. Whatever else the scorer prints (stdout, stderr, tracebacks) stays on the host in `<run>/score.log`, and a failing scorer only tells agy
+  "the scorer failed (exit N)", because an error message could carry labels. Answers are written without following links agy may have planted.
+* When agy is done the **host scores the final tree once more itself** (not one of agy's calls): `held_out_score=` in the status line, `score_final` in `meta.json`, and the scores
+  agy saw in `scores`. The run's status text shows both, so there is no need to score again by hand. A human `cancel` skips it.
+* A follow-up inherits the scorer (calls are counted per run).
+* **What this does not prevent:** a number is still information. Each call tells agy how a candidate did on the hidden data, so many calls let a flexible solution fit it; the cap on calls and
+  the rounding to four decimals only slow that down. Keep the data free of secrets you cannot afford to leak a few bits of, and keep `--score-calls` small. If your harness runs agy's code (not just a predictions file),
+  that code runs in the scorer box with the labels readable, so it could print them: they still cannot leave through anything but the single `score=` line, which is why that line is parsed, rounded and the only thing returned.
+
 ### Patch, receipt and verify
 
 `receipt.json` (example from a real run): `base_commit base_tree final_tree files[{path,status,mode,flags}] lines_added lines_deleted
@@ -341,7 +364,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 150 tests, no quota, no network
+cargo test        # 161 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL
@@ -358,6 +381,9 @@ On 2026-12-16, with the real `agy` in the real box (neon-low, a tiny Python repo
 crash; prompt: fix `calc.py`, do not touch the tests): status `done`, 26 s, 12k context, **1 %** of the weekly quota, 5 permission requests,
 5 allowed and 0 rejected (`python3 -m unittest -q` twice, one edit of `calc.py`, `git status -s`, the report), patch `+3/-1` in one file,
 `green_at_final=1` (the final test run), `verify`: "applies cleanly", no violation. The patch, the report and the permission log agreed.
+Three more real runs on 2026-12-17 (neon-low, tiny repository, 0 % quota each) checked the parts the fake agy cannot prove. **Last turn after a limit:** a run cut at its 30 s
+wall limit got the cancel at 30.1 s, a wrap-up turn from 30.1 s to 41.6 s, and agy wrote a report that quoted the host's stop reason. **Refused call, then continue:** `rm -f calc.py.bak` was rejected at 9.6 s, agy was sent back at
+9.7 s, then edited `calc.py` (`+1`) and ran the tests. **Held-out score:** agy ran `/tmp/agy-score` twice (0.75, then 1.0 after it fixed one more case), the host scored the final tree 1.0, and agy never touched the data.
 Earlier the same day a headless Claude Code session drove the MCP tools of the review-only prototype against this repository
 ([docs/findings/e3_agy_bridge_self_review.md](docs/findings/e3_agy_bridge_self_review.md)); plugin loading was verified with
 `claude --plugin-dir` (server `plugin:agy-bridge:agy` connected).
