@@ -1,7 +1,7 @@
 //! The box: agy never runs on the bare machine. Every agy process (acp, usage, login, conversations clean) is started
 //! through a small shell script that execs `bwrap` with a fixed set of mounts:
 //!
-//! * the system (`/usr`, `/etc`) read-only; `/proc`, `/dev`, `/tmp` private;
+//! * the system (`/usr`, `/etc`) read-only; `/proc`, `/dev` private; `/tmp` is the run's `scratch/` directory (kept after the run);
 //! * `$HOME` is an empty tmpfs: no `~/.ssh`, no `~/.config`, no keyring socket, no other repository;
 //! * the environment is cleared (no tokens from the caller's environment);
 //! * writable: the run's checkout, the run's agy log, and agy's own data directory in the box login home
@@ -40,6 +40,9 @@ pub struct Extra {
     pub worktree: Option<PathBuf>,
     /// Single files that must be writable (the run's agy log).
     pub rw_files: Vec<PathBuf>,
+    /// A host directory (inside the run) that becomes `/tmp` in the box, so what agy leaves there survives the run.
+    /// None = a private tmpfs that disappears with the box.
+    pub tmp: Option<PathBuf>,
 }
 
 pub const MASKED: [&str; 4] = ["skills", "plugins", "plugin_data", "secplugins"];
@@ -79,7 +82,11 @@ pub fn bwrap_args(cfg: &BoxCfg, ex: &Extra) -> Vec<String> {
         p(&["--symlink", "usr/lib64", "/lib64"]);
     }
     p(&["--ro-bind", "/etc", "/etc", "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"]);
-    p(&["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    p(&["--proc", "/proc", "--dev", "/dev"]);
+    match &ex.tmp {
+        Some(t) => p(&["--bind", &t.to_string_lossy(), "/tmp"]),
+        None => p(&["--tmpfs", "/tmp"]),
+    }
     let home = cfg.home.to_string_lossy().into_owned();
     let data = format!("{}/.gemini/antigravity-cli", home);
     p(&["--tmpfs", &home]);
@@ -252,13 +259,16 @@ mod tests {
     #[test]
     fn args_hide_home_and_environment() {
         let d = tmp("args");
-        let ex = Extra { worktree: Some(PathBuf::from("/runs/r1/wt")), rw_files: vec![PathBuf::from("/runs/r1/agy.log")] };
+        let ex = Extra { worktree: Some(PathBuf::from("/runs/r1/wt")), rw_files: vec![PathBuf::from("/runs/r1/agy.log")], tmp: Some(PathBuf::from("/runs/r1/scratch")) };
         let a = bwrap_args(&cfg(&d), &ex);
         let j = a.join(" ");
         assert!(j.contains("--clearenv") && j.contains("--die-with-parent") && j.contains("--new-session") && j.contains("--unshare-pid"));
         assert!(j.contains("--tmpfs /home/alice "), "home must be a tmpfs: {}", j);
         assert!(j.contains("--bind /runs/r1/wt /runs/r1/wt --chdir /runs/r1/wt"));
         assert!(j.contains("--bind /runs/r1/agy.log /runs/r1/agy.log"));
+        // agy's /tmp is a directory of the run (kept), not a tmpfs that vanishes with the box
+        assert!(j.contains("--bind /runs/r1/scratch /tmp") && !j.contains("--tmpfs /tmp"), "{}", j);
+        assert!(bwrap_args(&cfg(&d), &Extra { tmp: None, ..Default::default() }).join(" ").contains("--tmpfs /tmp"));
         // nothing from the user's home and no session bus / keyring socket is mounted
         for forbidden in [".ssh", ".config", ".cargo/credentials", "/run/user", "/var/run", "dbus", "keyring", ".gemini/config", "--unshare-net"] {
             assert!(!j.contains(forbidden), "{} leaked: {}", forbidden, j);
@@ -322,9 +332,11 @@ mod tests {
         fs::create_dir_all(&wt).unwrap();
         let canary = d.join("canary.txt");
         fs::write(&canary, "secret").unwrap();
-        let args = bwrap_args(&c, &Extra { worktree: Some(wt.clone()), rw_files: vec![] });
+        let scratch = d.join("scratch");
+        fs::create_dir_all(&scratch).unwrap();
+        let args = bwrap_args(&c, &Extra { worktree: Some(wt.clone()), rw_files: vec![], tmp: Some(scratch.clone()) });
         let script = format!(
-            "echo hi > inside.txt; test ! -e '{}' && echo HIDDEN; echo \"env=[$SECRET_ENV]\"; echo x > '{}/escape.txt'; ls -A '{}' | tr '\\n' ' '",
+            "echo kept > /tmp/solution.py; echo hi > inside.txt; test ! -e '{}' && echo HIDDEN; echo \"env=[$SECRET_ENV]\"; echo x > '{}/escape.txt'; ls -A '{}' | tr '\\n' ' '",
             canary.display(),
             home.display(),
             home.display()
@@ -338,6 +350,7 @@ mod tests {
         assert!(text.contains("HIDDEN"), "canary visible: {} / {}", text, String::from_utf8_lossy(&out.stderr));
         assert!(text.contains("env=[]"), "environment leaked: {}", text);
         assert!(wt.join("inside.txt").exists(), "writes in the checkout must reach the host");
+        assert_eq!(fs::read_to_string(scratch.join("solution.py")).unwrap().trim(), "kept", "what agy leaves in /tmp must survive the box");
         assert!(!home.join("escape.txt").exists(), "a write to $HOME must not reach the real home");
         assert!(!text.contains(".ssh") && !text.contains(".config"), "home content visible: {}", text);
     }

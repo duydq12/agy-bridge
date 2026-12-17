@@ -173,6 +173,11 @@ gets **one last short turn** (`--wrapup SEC`, default 120, 0 = off; a human `can
 turn can spend a little beyond the budget, bounded by its seconds. A refused tool call (a forbidden command) ends agy's turn, but not the task: agy is told what was refused and why and sent back
 to continue (`--max-continues`, default 3). Every refusal is a `REJECTED` line in `commands.log`.
 
+**Where agy's work is.** In the box, `/tmp` is the run's `scratch/` directory, so the scripts and results agy leaves there are not lost when the box exits (before, `/tmp` was a
+private tmpfs: a run that did its work in `/tmp/*.py` looked empty). Only the checkout becomes the patch, so the prompt tells agy to write anything that matters inside the
+checkout; what it still leaves in `/tmp` is listed in a warning and in `agy_result` / `agy_status`, with the run directory and what it holds (`commands.log`, `out.md`, `patch.diff`,
+`scratch/`, `log.ndjson`). A follow-up starts with a copy of its parent's `scratch/` (up to 200 MB). `gc --runs` removes it with the run.
+
 While a run works, `agy_status` (and `show`) report the commands run so far, the last command with its exit code and last output line, the context size and the quota spent so far
 (updated every few seconds; the quota every `poll_s`). A follow-up inherits the old context, so `--max-new-tokens N` / `max_new_tokens` caps how much it may *grow*.
 `__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules` and `.DS_Store` never count as changes and never enter a patch.
@@ -196,7 +201,7 @@ yours. Claude's job is then a quick read of `patch.diff` and, if wanted, the wid
   DONE (one line, when the run is over)
   request.json   prompt.md   log.ndjson   agy.log   agy.stderr   worker.log   box.sh
   meta.json      out.md      reply.md     patch.diff   receipt.json   commands.log   check.out
-  base.git/      wt/         cancel (flag)   inputs/
+  base.git/      wt/         cancel (flag)   inputs/   scratch/ (agy's /tmp, kept)
 <home>/box/agy-box.sh   <home>/box-home/   <home>/skills-allow/ + skills-allow.sha256
 <home>/councils/<council_id>.json|.md   <home>/checks/   <home>/denylist.txt
 ```
@@ -293,7 +298,7 @@ jobs asks. The skill `agy-work` tells Claude when and how to use the tools.
 Two layers. **The box is the wall; the rules are a filter in front of it.**
 
 **1. The box** ([src/sandbox.rs](src/sandbox.rs), `agy-bridge box show`): `bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc
---unshare-uts --clearenv`; `/usr` and `/etc` read-only; `$HOME` is an empty tmpfs; the agy binary and toolchains read-only; the checkout
+--unshare-uts --clearenv`; `/usr` and `/etc` read-only; `$HOME` is an empty tmpfs; `/tmp` is the run's own `scratch/` directory (kept after the run); the agy binary and toolchains read-only; the checkout
 and the box's own agy data writable; nothing else of yours exists. Environment variables of yours are gone (`env` is empty except
 `HOME PATH LANG TERM`). agy's own skills, plugins and MCP servers are masked: only a hash-pinned allowlist
 (`agy-bridge skills pin`, verified before every start; an extra, changed, missing or symlinked file refuses the run) is mounted, read-only.
@@ -334,7 +339,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 144 tests, no quota, no network
+cargo test        # 147 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

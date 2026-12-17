@@ -95,8 +95,11 @@ impl Config {
         if !log.exists() {
             fs::write(&log, "").map_err(|e| e.to_string())?;
         }
+        // agy's /tmp: a directory of the run, so the scripts and results it leaves there are still readable after the run
+        let scratch = run_dir.join("scratch");
+        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
         let path = run_dir.join("box.sh");
-        sandbox::write_script(&path, &self.box_cfg(skills), &sandbox::Extra { worktree: Some(worktree.to_path_buf()), rw_files: vec![log] })?;
+        sandbox::write_script(&path, &self.box_cfg(skills), &sandbox::Extra { worktree: Some(worktree.to_path_buf()), rw_files: vec![log], tmp: Some(scratch) })?;
         Ok(path)
     }
 }

@@ -941,3 +941,50 @@ fn the_plan_sets_the_default_budget_of_every_run() {
     let l2 = core::start_run(&e.store, &o).unwrap();
     assert_eq!(e.store.read_request(&l2.run_id).unwrap().get("budget_pct").and_then(|v| v.as_f64()), Some(4.0));
 }
+
+#[test]
+fn a_stopped_run_says_where_everything_is_even_with_no_changes() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: exec=echo~hi late_sleep=30");
+    o.timeout_s = 2;
+    let l = core::start_run(&e.store, &o).unwrap();
+    let dir = e.store.run_dir(&l.run_id).unwrap();
+    // agy's /tmp is a directory of the run: what it leaves there is kept and reported
+    let t0 = Instant::now();
+    while !dir.join("scratch").is_dir() {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::write(dir.join("scratch").join("check_scores.py"), "print(0.83)\n").unwrap();
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "timeout", "{}", m.pretty());
+    assert_eq!(m.path(&["changes", "files"]).and_then(|v| v.as_i64()), Some(0));
+    assert_eq!(m.path(&["scratch", "files"]).and_then(|v| v.as_i64()), Some(1), "{}", m.pretty());
+    assert_eq!(m.str_of("run_dir"), Some(dir.to_string_lossy().as_ref()));
+    let text = core::result_text(&m, 2000);
+    assert!(text.contains(&format!("run dir: {}", dir.display())), "{}", text);
+    assert!(text.contains("commands.log") && text.contains("scratch/") && text.contains("check_scores.py"), "{}", text);
+    assert!(text.contains("not lost"), "{}", text);
+    assert!(m.get("warnings").and_then(|w| w.as_arr()).unwrap().iter().any(|w| w.as_str().unwrap().contains("in its /tmp") && w.as_str().unwrap().contains("NOT in the patch")));
+}
+
+#[test]
+fn a_follow_up_gets_the_scratch_files_of_its_parent() {
+    let e = Env::new();
+    let first = e.run_to_end(&e.opts("hi"));
+    let pdir = e.store.run_dir(first.str_of("run_id").unwrap()).unwrap();
+    fs::create_dir_all(pdir.join("scratch/sub")).unwrap();
+    fs::write(pdir.join("scratch/sub/solution.py"), "x = 1\n").unwrap();
+    let l = core::start_follow(&e.store, first.str_of("run_id").unwrap(), "go on", &e.opts("")).unwrap();
+    let ndir = e.store.run_dir(&l.run_id).unwrap();
+    assert_eq!(fs::read_to_string(ndir.join("scratch/sub/solution.py")).unwrap(), "x = 1\n");
+    core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+}
+
+#[test]
+fn the_prompt_tells_agy_that_only_the_checkout_is_delivered() {
+    let e = Env::new();
+    e.run_to_end(&e.opts("hi"));
+    let p = fs::read_to_string(e.state.join("prompts").join("1.txt")).unwrap();
+    assert!(p.contains("/tmp is kept for the host to read but is NOT delivered"), "{}", p);
+}
