@@ -1119,6 +1119,7 @@ pub fn list_runs(store: &Store, task: Option<&str>, limit: usize) -> Vec<Value> 
 pub fn gc(store: &Store, older_than_days: f64, remove_runs: bool, remove_scratch: bool) -> Result<(usize, u64), String> {
     let cutoff = util::now_secs() - older_than_days * 86_400.0;
     let (mut n, mut bytes) = (0usize, 0u64);
+    let mut gone_sessions: Vec<String> = Vec::new();
     for m in store.list() {
         let id = m.str_of("run_id").unwrap_or("").to_string();
         if !store::valid_id(&id) || !store::is_terminal(m.str_of("status").unwrap_or("")) {
@@ -1130,6 +1131,9 @@ pub fn gc(store: &Store, older_than_days: f64, remove_runs: bool, remove_scratch
         let dir = store.run_dir(&id)?;
         if remove_runs {
             bytes += export::dir_size(&dir);
+            if let Some(sid) = m.str_of("session_id").filter(|s| store::valid_id(s)) {
+                gone_sessions.push(sid.to_string());
+            }
             store::remove_dir_quiet(&dir);
             n += 1;
         } else {
@@ -1151,6 +1155,18 @@ pub fn gc(store: &Store, older_than_days: f64, remove_runs: bool, remove_scratch
                 n += 1;
             }
         }
+    }
+    // A removed run takes its record of the agy session with it: clean that conversation now, unless a run we keep can still follow it.
+    gone_sessions.sort();
+    gone_sessions.dedup();
+    let kept: std::collections::HashSet<String> = store.list().iter().filter_map(|m| m.str_of("session_id").map(|s| s.to_string())).collect();
+    for sid in gone_sessions.into_iter().filter(|s| !kept.contains(s)) {
+        if let Ok(script) = store.cfg.generic_script() {
+            let mut cmd = Command::new(script);
+            cmd.args(["conversations", "clean", "--yes", "--"]).arg(&sid).stdin(Stdio::null());
+            let _ = util::output_retry(&mut cmd);
+        }
+        remove_brain(&store.cfg.agy_data_dir().join("brain").join(&sid));
     }
     Ok((n, bytes))
 }

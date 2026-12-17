@@ -674,6 +674,22 @@ fn gc_keeps_agys_scratch_unless_asked() {
 }
 
 #[test]
+fn gc_runs_also_cleans_the_agy_conversation_of_the_removed_run() {
+    let e = Env::new();
+    let m1 = e.run_to_end(&e.opts("one"));
+    let conv = |m: &agy_bridge::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "conversation"]).and_then(|v| v.as_str()).unwrap());
+    let brain = |m: &agy_bridge::json::Value| std::path::PathBuf::from(m.path(&["agy_data", "brain"]).and_then(|v| v.as_str()).unwrap());
+    let foreign = conv(&m1).with_file_name("11111111-foreign-conversation.db");
+    fs::write(&foreign, "mine").unwrap();
+    assert!(conv(&m1).exists());
+    core::gc(&e.store, 0.0, true, false).unwrap();
+    assert!(e.store.read_meta(m1.str_of("run_id").unwrap()).is_err(), "the run is gone");
+    assert!(!conv(&m1).exists(), "its agy conversation was left behind with nobody to clean it");
+    assert!(!brain(&m1).exists());
+    assert!(foreign.exists(), "a conversation we did not create was deleted");
+}
+
+#[test]
 fn council_runs_models_side_by_side() {
     let e = Env::new();
     let mut o = e.opts("compare\nFAKE: cite=src/a.rs:1");

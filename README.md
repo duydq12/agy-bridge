@@ -176,7 +176,7 @@ to continue (`--max-continues`, default 3). Every refusal is a `REJECTED` line i
 **Where agy's work is.** In the box, `/tmp` is the run's `scratch/` directory, so the scripts and results agy leaves there are not lost when the box exits (before, `/tmp` was a
 private tmpfs: a run that did its work in `/tmp/*.py` looked empty). Only the checkout becomes the patch, so the prompt tells agy to write anything that matters inside the
 checkout; what it still leaves in `/tmp` is listed in a warning and in `agy_result` / `agy_status`, with the run directory and what it holds (`commands.log`, `out.md`, `patch.diff`,
-`scratch/`, `log.ndjson`). A follow-up starts with a copy of its parent's `scratch/` (up to 200 MB). `gc --scratch` removes it (and the checkouts) of finished runs, `gc --runs` removes it with the run; plain `gc` keeps it because it holds agy's work that is not in the patch.
+`scratch/`, `log.ndjson`). A follow-up starts with a copy of its parent's `scratch/` (up to 200 MB). `gc --scratch` removes it (and the checkouts) of finished runs, `gc --runs` removes it with the run (and cleans the agy conversation of the removed run, unless a kept run shares the session); plain `gc` keeps it because it holds agy's work that is not in the patch.
 
 While a run works, `agy_status` (and `show`) report the commands run so far, the last command with its exit code and last output line, the context size and the quota spent so far
 (updated every few seconds; the quota every `poll_s`). A follow-up inherits the old context, so `--max-new-tokens N` / `max_new_tokens` caps how much it may *grow*.
@@ -365,7 +365,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 165 tests, no quota, no network
+cargo test        # 166 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL
