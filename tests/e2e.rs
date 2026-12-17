@@ -80,14 +80,33 @@ fn custom_check_command_sees_the_worktree_and_out() {
 }
 
 #[test]
-fn rejected_command_ends_the_turn_and_is_reported() {
+fn rejected_command_is_logged_and_agy_is_sent_back_to_continue() {
     let e = Env::new();
     let m = e.run_to_end(&e.opts("FAKE: bad=1"));
-    assert_eq!(st(&m), "failed");
+    assert_eq!(st(&m), "done", "{}", m.pretty());
     assert_eq!(m.path(&["permissions", "rejected"]).and_then(|v| v.as_i64()), Some(1));
-    assert!(m.str_of("error").unwrap().contains("without producing"));
-    assert!(m.get("warnings").and_then(|w| w.as_arr()).unwrap().iter().any(|w| w.as_str().unwrap().contains("rejected")));
+    assert_eq!(m.i64_of("continues"), Some(1));
+    assert!(m.get("warnings").and_then(|w| w.as_arr()).unwrap().iter().any(|w| w.as_str().unwrap().contains("rejected") && w.as_str().unwrap().contains("continue 1 time")));
     assert!(e.decisions().iter().any(|d| d.starts_with("execute reject") && d.contains("rm -rf src")));
+    // the second prompt names what was refused and why
+    let second = fs::read_to_string(e.state.join("prompts").join("2.txt")).unwrap();
+    assert!(second.contains("refused your last tool call") && second.contains("rm -rf src"), "{}", second);
+    // the refusal is part of the record
+    let log = fs::read_to_string(e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("commands.log")).unwrap();
+    assert!(log.lines().any(|l| l.contains("REJECTED run: rm -rf src") && l.contains(" -- ")), "{}", log);
+}
+
+#[test]
+fn a_refused_call_ends_the_turn_when_continuing_is_off() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: bad=1");
+    o.max_continues = 0;
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "failed");
+    assert!(m.str_of("error").unwrap().contains("without producing"));
+    assert_eq!(m.i64_of("continues"), Some(0));
+    let log = fs::read_to_string(e.store.run_dir(m.str_of("run_id").unwrap()).unwrap().join("commands.log")).unwrap();
+    assert!(log.contains("REJECTED"), "{}", log);
 }
 
 #[test]
@@ -408,7 +427,118 @@ fn quota_budget_cancels_when_the_weekly_quota_drops() {
     let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
     assert_eq!(st(&m), "over_budget", "{}", m.pretty());
     assert_eq!(m.i64_of("weekly_spent_pct"), Some(7));
+    // it says WHICH limit was hit, with the numbers, and that the account is not out of quota
+    let c = m.get("stop_cause").unwrap();
+    assert_eq!(c.str_of("limit"), Some("budget_pct"));
+    assert_eq!(c.i64_of("limit_value"), Some(5));
+    assert_eq!(c.i64_of("observed"), Some(7));
+    assert_eq!(c.i64_of("weekly_at_start"), Some(35));
+    assert_eq!(c.i64_of("weekly_now"), Some(28));
+    assert!(m.str_of("error").unwrap().contains("not out of quota"), "{}", m.pretty());
+    let line = core::summary(&m);
+    assert!(line.contains("stopped=budget_pct(7/5)") && line.contains("spent=7%/budget=5"), "{}", line);
+    assert!(core::result_text(&m, 2000).contains("stopped by: budget:"), "{}", core::result_text(&m, 2000));
+    // agy got a last short turn and wrote its report
+    assert_eq!(m.bool_of("wrapped_up"), Some(true));
+    assert!(m.str_of("out_path").is_some(), "{}", m.pretty());
+    let last = fs::read_dir(e.state.join("prompts")).unwrap().count();
+    let wrap = fs::read_to_string(e.state.join("prompts").join(format!("{}.txt", last))).unwrap();
+    assert!(wrap.contains("The host stopped this run") && wrap.contains("weekly quota"), "{}", wrap);
 }
+
+#[test]
+fn no_last_turn_when_wrapup_is_off() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: tokens=900000 sleep=30");
+    o.max_tokens = 500_000;
+    o.wrapup_s = 0;
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "over_tokens", "{}", m.pretty());
+    assert_eq!(m.bool_of("wrapped_up"), Some(false));
+    assert!(m.str_of("out_path").is_none(), "{}", m.pretty());
+    assert_eq!(fs::read_dir(e.state.join("prompts")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_run_cut_by_the_context_cap_keeps_its_work_and_names_the_limit() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: tokens=900000 edit=src/a.rs");
+    o.max_tokens = 500_000;
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "over_tokens", "{}", m.pretty());
+    let c = m.get("stop_cause").unwrap();
+    assert_eq!(c.str_of("limit"), Some("max_tokens"));
+    assert_eq!(c.i64_of("limit_value"), Some(500_000));
+    assert!(c.i64_of("observed").unwrap() >= 900_000);
+    assert!(core::summary(&m).contains("stopped=max_tokens("), "{}", core::summary(&m));
+    // the edit made before the stop is in the patch even though the run did not finish
+    assert_eq!(m.path(&["changes", "files"]).and_then(|v| v.as_i64()), Some(1), "{}", m.pretty());
+    let patch = fs::read_to_string(m.str_of("patch_path").expect("patch")).unwrap();
+    assert!(patch.contains("edited by agy"));
+    assert_eq!(m.bool_of("wrapped_up"), Some(true));
+}
+
+#[test]
+fn the_wall_time_limit_is_named_too() {
+    let e = Env::new();
+    let mut o = e.opts("FAKE: sleep=30");
+    o.timeout_s = 1;
+    let m = e.run_to_end(&o);
+    assert_eq!(st(&m), "timeout", "{}", m.pretty());
+    assert_eq!(m.path(&["stop_cause", "limit"]).and_then(|v| v.as_str()), Some("timeout_s"));
+    assert!(m.str_of("error").unwrap().contains("wall time"), "{}", m.pretty());
+}
+
+#[test]
+fn a_follow_up_can_cap_how_much_the_context_grows() {
+    let e = Env::new();
+    let first = e.run_to_end(&e.opts("FAKE: tokens=100000"));
+    assert_eq!(st(&first), "done");
+    let mut o = e.opts("");
+    o.max_new_tokens = 5_000;
+    let l = core::start_follow(&e.store, first.str_of("run_id").unwrap(), "go on\nFAKE: tokens=200000 sleep=30", &o).unwrap();
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "over_tokens", "{}", m.pretty());
+    assert_eq!(m.i64_of("max_tokens"), Some(105_000));
+    assert_eq!(m.path(&["stop_cause", "limit_value"]).and_then(|v| v.as_i64()), Some(105_000));
+}
+
+#[test]
+fn caches_and_compiled_files_stay_out_of_the_patch() {
+    let e = Env::new();
+    let m = e.run_to_end(&e.opts("FAKE: exec=mkdir~-p~src/__pycache__ exec=touch~src/__pycache__/a.cpython-312.pyc exec=touch~top.pyc edit=src/a.rs"));
+    assert_eq!(st(&m), "done", "{}", m.pretty());
+    assert_eq!(m.path(&["changes", "files"]).and_then(|v| v.as_i64()), Some(1), "{}", m.pretty());
+    let patch = fs::read_to_string(m.str_of("patch_path").unwrap()).unwrap();
+    assert!(!patch.contains("pyc") && !patch.contains("__pycache__"), "{}", patch);
+    assert_eq!(m.i64_of("violations").unwrap_or(0), 0);
+}
+
+#[test]
+fn a_running_run_shows_its_commands_and_the_last_output_line() {
+    let e = Env::new();
+    let l = core::start_run(&e.store, &e.opts("FAKE: exec=echo~score=0.83 late_sleep=30")).unwrap();
+    let t0 = Instant::now();
+    let m = loop {
+        let m = core::get_run(&e.store, &l.run_id).unwrap();
+        if m.path(&["last_command", "out"]).and_then(|v| v.as_str()) == Some("score=0.83") {
+            break m;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "no live status: {}", m.pretty());
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(st(&m), "running");
+    assert_eq!(m.i64_of("commands_run"), Some(2)); // grep, echo
+    assert_eq!(m.path(&["last_command", "exit"]).and_then(|v| v.as_i64()), Some(0));
+    let d = core::detail_lines(&m);
+    assert!(d.contains("2 command(s) run") && d.contains("echo score=0.83") && d.contains("score=0.83"), "{}", d);
+    core::cancel_run(&e.store, &l.run_id).unwrap();
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(30)).unwrap();
+    assert_eq!(st(&m), "cancelled");
+    assert_eq!(m.bool_of("wrapped_up"), Some(false)); // a human cancel never starts a last turn
+}
+
+
 
 #[test]
 fn unknown_model_fails_instead_of_running_the_default() {

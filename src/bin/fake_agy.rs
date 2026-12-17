@@ -12,6 +12,7 @@
 //!   bad_many=N       ask N forbidden commands in a row (does not end the turn: for the rejection fuse)
 //!   edit_outside=1   ask to edit /etc/hosts (must be rejected)         noout=1    never write the report
 //!   reply_only=1     answer in chat only                               die=1      exit abruptly mid-turn
+//!   late_sleep=SECS  keep working this long AFTER the edits and commands (cancellable)
 //!   hang=1           block forever and ignore session/cancel
 //! State files in DIR: usage.txt (gemini_weekly/gemini_five), signed_out (presence = not signed in), decisions.log, models.log,
 //! prompts/N.txt, sessions/ID, args.log.
@@ -207,6 +208,20 @@ impl Fake {
                 }
             } else {
                 let _ = self.run_exec(sid, &val.replace('~', " "));
+            }
+        }
+        let late: f64 = directive(prompt, "late_sleep").and_then(|c| c.parse().ok()).unwrap_or(0.0);
+        if late > 0.0 {
+            let t0 = Instant::now();
+            while t0.elapsed().as_secs_f64() < late && !self.cancelled {
+                match self.rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Some(m)) if m.str_of("method") == Some("session/cancel") => self.cancelled = true,
+                    Ok(None) => std::process::exit(0),
+                    _ => {}
+                }
+            }
+            if self.cancelled {
+                return finish(self, "cancelled", tokens);
             }
         }
         if let Some(path) = directive(prompt, "delete") {

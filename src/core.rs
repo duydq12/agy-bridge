@@ -46,6 +46,12 @@ pub struct RunOptions {
     pub grace_s: u64,
     /// Cancel the run after this many rejected tool calls (a rejected command ends agy's turn anyway).
     pub max_rejects: u64,
+    /// After a stop by timeout / token cap / budget, agy gets this many seconds for a last turn to write its report (0 = none).
+    pub wrapup_s: u64,
+    /// When a rejected tool call ended agy's turn, send it back to continue up to this many times.
+    pub max_continues: u32,
+    /// Follow-ups only: cap the context growth of this run to this many tokens above the context it starts with (0 = no limit).
+    pub max_new_tokens: u64,
     pub council: Option<String>,
     /// Human-only escapes (never settable from MCP).
     pub allow_spend: bool,
@@ -75,6 +81,9 @@ impl Default for RunOptions {
             poll_s: 120,
             grace_s: 20,
             max_rejects: 5,
+            wrapup_s: 120,
+            max_continues: 3,
+            max_new_tokens: 0,
             council: None,
             allow_spend: false,
             allow_hits: false,
@@ -192,6 +201,12 @@ pub fn plan_line(store: &Store) -> String {
 pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<Launched, String> {
     let mut resolved = o.clone();
     resolved.budget_pct = effective_budget(store, o);
+    let budget_source = if o.budget_pct > 0.0 { "set for this run".to_string() } else { format!("plan {}", store.cfg.plan.name()) };
+    if let (Some(p), true) = (follow, o.max_new_tokens > 0) {
+        // a follow-up inherits the whole earlier conversation: the cap is counted from where it starts
+        let start = p.path(&["tokens", "context_max"]).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        resolved.max_tokens = start + o.max_new_tokens;
+    }
     let o = &resolved;
     let model = quota::normalize_model(&o.model)?;
     let task_id = clean_task_id(&o.task_id)?;
@@ -361,6 +376,9 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
             .with("check", check.clone())
             .with("baseline_weekly", baseline.map(|b| b as i64))
             .with("max_rejects", o.max_rejects)
+            .with("wrapup_s", o.wrapup_s)
+            .with("max_continues", o.max_continues as i64)
+            .with("budget_source", budget_source.as_str())
             .with("base_tree", base_tree.as_str())
             .with("git_dir", git_dir.to_string_lossy().as_ref())
             .with("excludes", excludes.iter().map(|e| Value::from(e.as_str())).collect::<Vec<_>>())
@@ -387,6 +405,7 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
             .with("input_bytes", input_bytes)
             .with("estimate_pct", (est * 10.0).round() / 10.0)
             .with("budget_pct", o.budget_pct)
+            .with("budget_source", budget_source.as_str())
             .with("max_tokens", o.max_tokens)
             .with("timeout_s", o.timeout_s)
             .with("export_removed", removed.len())
@@ -562,6 +581,8 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         cancel_flag: dir.join("cancel"),
         max_rejects: req.i64_of("max_rejects").unwrap_or(0).max(0) as u64,
         snap: Some(snap.clone()),
+        wrapup: Duration::from_secs(req.i64_of("wrapup_s").unwrap_or(0).max(0) as u64),
+        max_continues: req.i64_of("max_continues").unwrap_or(0).max(0) as u32,
     };
     let st2 = store.clone();
     let rid = run_id.to_string();
@@ -571,6 +592,11 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
             m.set("tokens", Value::obj().with("context_max", p.context).with("total", 0i64));
             m.set("tool_calls", p.tool_calls);
             m.set("permissions", Value::obj().with("allowed", p.allowed).with("rejected", p.rejected));
+            m.set("commands_run", p.commands);
+            if p.commands > 0 {
+                m.set("last_command", Value::obj().with("cmd", p.last_command.as_str()).with("exit", p.last_exit).with("out", p.last_out.as_str()));
+            }
+            m.set("weekly_spent_so_far", p.weekly_spent);
             if m.get("session_id").map(|v| *v == Value::Null).unwrap_or(true) {
                 m.set("session_id", p.session_id.clone());
             }
@@ -612,16 +638,25 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         Some(fin) => outcome.commands.iter().filter(|c| c.exit == Some(0) && c.tree.as_deref() == Some(fin.as_str())).collect(),
         None => Vec::new(),
     };
-    let mut log_text = String::new();
+    // every command that ran and every call that was refused, in the order they happened
+    let mut entries: Vec<(f64, String)> = Vec::new();
     for c in &outcome.commands {
-        log_text.push_str(&format!(
-            "[{:>7.1}s] exit={} tree={} {}\n",
+        entries.push((
             c.at,
-            c.exit.map(|e| e.to_string()).unwrap_or_else(|| "?".into()),
-            c.tree.as_deref().map(|t| &t[..t.len().min(12)]).unwrap_or("-"),
-            c.cmd.replace('\n', "\\n")
+            format!(
+                "[{:>7.1}s] exit={} tree={} {}\n",
+                c.at,
+                c.exit.map(|e| e.to_string()).unwrap_or_else(|| "?".into()),
+                c.tree.as_deref().map(|t| &t[..t.len().min(12)]).unwrap_or("-"),
+                c.cmd.replace('\n', "\\n")
+            ),
         ));
     }
+    for r in &outcome.rejections {
+        entries.push((r.at, format!("[{:>7.1}s] REJECTED {} -- {}\n", r.at, r.what.replace('\n', "\\n"), r.reason)));
+    }
+    entries.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let log_text: String = entries.into_iter().map(|(_, l)| l).collect();
     let _ = fs::write(dir.join("commands.log"), &log_text);
     let files_v: Vec<Value> = found
         .changes
@@ -667,6 +702,9 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         "failed".to_string()
     };
     let mut error = outcome.error.clone();
+    if error.is_none() && matches!(status.as_str(), "timeout" | "over_tokens" | "over_budget" | "too_many_rejections") {
+        error = outcome.cause.as_ref().and_then(|c| c.str_of("text")).map(|t| t.to_string());
+    }
     if status == "violation" {
         error = Some(found.violations.join("; "));
     }
@@ -675,7 +713,13 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
     }
     let mut warnings: Vec<Value> = Vec::new();
     if outcome.rejected > 0 {
-        warnings.push(format!("{} tool call(s) were rejected by the permission rules (a rejected command ends the agy turn)", outcome.rejected).into());
+        let sent_back = if outcome.continues > 0 { format!("; agy was sent back to continue {} time(s)", outcome.continues) } else { String::new() };
+        warnings.push(format!("{} tool call(s) were rejected by the permission rules{} (see REJECTED lines in commands.log)", outcome.rejected, sent_back).into());
+    }
+    if outcome.wrapped_up {
+        warnings.push(if has_out { "the run was stopped by a limit; agy got a last short turn and wrote its report (out.md): the patch is whatever the checkout held at that moment, possibly unfinished".into() } else { "the run was stopped by a limit; agy got a last short turn but wrote no report: the patch is whatever the checkout held at that moment, possibly unfinished".into() });
+    } else if matches!(status.as_str(), "timeout" | "over_tokens" | "over_budget") && !has_out {
+        warnings.push("the run was stopped by a limit and agy wrote no report: read commands.log and the patch (possibly unfinished)".into());
     }
     if out_source == "reply" {
         warnings.push("agy wrote no report file: out.md is its chat reply".into());
@@ -729,6 +773,9 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         m.set("session_id", outcome.session_id.clone());
         m.set("stop_reason", outcome.stop_reason.as_str());
         m.set("cancel_reason", outcome.cancel_reason.clone());
+        m.set("stop_cause", outcome.cause.clone());
+        m.set("wrapped_up", outcome.wrapped_up);
+        m.set("continues", outcome.continues as i64);
         m.set("tokens", Value::obj().with("context_max", outcome.context_max).with("total", outcome.tokens_total));
         m.set("tool_calls", outcome.tool_calls);
         m.set("permissions", Value::obj().with("allowed", outcome.allowed).with("rejected", outcome.rejected));
@@ -1066,6 +1113,14 @@ pub fn summary(m: &Value) -> String {
     );
     if let Some(sp) = m.get("weekly_spent_pct").and_then(|v| v.as_i64()) {
         s.push_str(&format!(" spent={}%", sp));
+        if let Some(b) = m.get("budget_pct").and_then(|v| v.as_f64()).filter(|b| *b > 0.0) {
+            s.push_str(&format!("/budget={:.0}", b));
+        }
+    }
+    // which limit stopped the run, with the numbers: `stopped=budget_pct(5/5)`, `stopped=max_tokens(528000/500000)`
+    let cause = m.get("stop_cause").filter(|c| c.str_of("limit").is_some_and(|l| l != "cancel"));
+    if let Some(c) = cause {
+        s.push_str(&format!(" stopped={}({}/{})", c.str_of("limit").unwrap_or("?"), c.get("observed").and_then(|v| v.as_f64()).unwrap_or(0.0).round(), c.get("limit_value").and_then(|v| v.as_f64()).unwrap_or(0.0).round()));
     }
     match m.bool_of("verified") {
         Some(true) => s.push_str(" verified=yes"),
@@ -1084,16 +1139,53 @@ pub fn summary(m: &Value) -> String {
     if let Some(p) = m.str_of("out_path") {
         s.push_str(&format!(" out={}", p));
     }
-    if let Some(e) = m.str_of("error") {
+    if let Some(e) = m.str_of("error").filter(|_| cause.is_none()) {
         s.push_str(&format!(" error={}", util::truncate_chars(e, 200)));
     }
     s
+}
+
+/// Extra lines under a run's status: the full reason when a limit stopped it (so nobody has to guess which one), what
+/// agy is doing right now while it runs, and what the last-turn rescue did.
+pub fn detail_lines(m: &Value) -> String {
+    let mut t = String::new();
+    if let Some(c) = m.get("stop_cause").and_then(|c| c.str_of("text")) {
+        t.push_str(&format!("stopped by: {}\n", c));
+        if let Some(src) = m.str_of("budget_source").filter(|_| m.path(&["stop_cause", "limit"]).and_then(|v| v.as_str()) == Some("budget_pct")) {
+            t.push_str(&format!("  (the budget came from: {})\n", src));
+        }
+    }
+    if matches!(m.str_of("status"), Some("running") | Some("queued")) {
+        let cmds = m.i64_of("commands_run").unwrap_or(0);
+        let spent = m.get("weekly_spent_so_far").and_then(|v| v.as_i64());
+        t.push_str(&format!(
+            "now: {} command(s) run, {} tool call(s), context {}k, quota spent so far {}{}\n",
+            cmds,
+            m.i64_of("tool_calls").unwrap_or(0),
+            m.path(&["tokens", "context_max"]).and_then(|v| v.as_i64()).unwrap_or(0) / 1000,
+            spent.map(|s| format!("{}% (budget {:.0})", s, m.get("budget_pct").and_then(|v| v.as_f64()).unwrap_or(0.0))).unwrap_or_else(|| "unknown yet (the quota is polled every poll_s seconds)".into()),
+            if m.path(&["permissions", "rejected"]).and_then(|v| v.as_i64()).unwrap_or(0) > 0 { format!(", {} refused", m.path(&["permissions", "rejected"]).and_then(|v| v.as_i64()).unwrap_or(0)) } else { String::new() }
+        ));
+        if let Some(l) = m.get("last_command") {
+            t.push_str(&format!(
+                "last command (exit {}): {}\n  last output line: {}\n",
+                l.get("exit").and_then(|v| v.as_i64()).map(|e| e.to_string()).unwrap_or_else(|| "?".into()),
+                l.str_of("cmd").unwrap_or(""),
+                l.str_of("out").unwrap_or("")
+            ));
+        }
+    }
+    if m.bool_of("wrapped_up") == Some(true) {
+        t.push_str("agy was given a last short turn to write its report after the stop\n");
+    }
+    t
 }
 
 /// Short text for the calling model: summary, check result, warnings, path; the output itself fenced.
 pub fn result_text(m: &Value, max_chars: usize) -> String {
     let mut s = summary(m);
     s.push('\n');
+    s.push_str(&detail_lines(m));
     if let Some(c) = m.get("check") {
         s.push_str(&format!("check {}: exit {} ({})\n", c.str_of("cmd").unwrap_or("?"), c.i64_of("exit").unwrap_or(-1), if c.bool_of("passed") == Some(true) { "passed" } else { "FAILED" }));
         if c.bool_of("passed") != Some(true) {

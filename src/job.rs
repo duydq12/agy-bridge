@@ -44,6 +44,10 @@ pub struct JobSpec {
     pub max_rejects: u64,
     /// Snapshots of the checkout (a tree id after every command agy ran).
     pub snap: Option<Snap>,
+    /// After a stop by timeout / token cap / budget: one last short turn so agy can write its report (zero = none).
+    pub wrapup: Duration,
+    /// When a rejected tool call ended the turn, send agy back to continue this many times (zero = never).
+    pub max_continues: u32,
 }
 
 /// One command agy ran: the exit code it reported and the checkout tree right after it.
@@ -63,6 +67,21 @@ pub struct Progress {
     pub allowed: u64,
     pub rejected: u64,
     pub session_id: Option<String>,
+    /// Commands agy has finished, the last one with its exit code and the last line of its output.
+    pub commands: u64,
+    pub last_command: String,
+    pub last_exit: Option<i64>,
+    pub last_out: String,
+    /// Weekly quota points spent since the run started, as of the latest poll.
+    pub weekly_spent: Option<i64>,
+}
+
+/// A tool call the permission rules refused (kept for commands.log: a refusal is part of the story of the run).
+#[derive(Debug, Clone)]
+pub struct Rejection {
+    pub what: String,
+    pub reason: String,
+    pub at: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,6 +98,13 @@ pub struct JobOutcome {
     pub reply: String,
     pub seconds: f64,
     pub commands: Vec<CmdRec>,
+    pub rejections: Vec<Rejection>,
+    /// Which limit stopped the run, with the numbers (None when nothing stopped it).
+    pub cause: Option<Value>,
+    /// agy got a last short turn to write its report after the stop.
+    pub wrapped_up: bool,
+    /// How many times agy was sent back to continue after a rejected tool call ended its turn.
+    pub continues: u32,
 }
 
 enum Stop {
@@ -106,6 +132,13 @@ struct Runner<'a> {
     exec_cmds: HashMap<String, String>,
     done_cmds: HashSet<String>,
     commands: Vec<CmdRec>,
+    rejections: Vec<Rejection>,
+    cause: Option<Value>,
+    wrapup_deadline: Option<Instant>,
+    /// The last permission decision of the current turn was a rejection (what, why): the turn probably ended because of it.
+    last_reject: Option<(String, String)>,
+    wrapped_up: bool,
+    continues: u32,
 }
 
 const REPLY_CAP: usize = 2_000_000;
@@ -120,6 +153,7 @@ impl<'a> Runner<'a> {
         if self.cancel_reason.is_some() {
             return;
         }
+        self.cause = Some(self.describe_cause(reason));
         self.cancel_reason = Some(reason.to_string());
         self.cancel_sent = Some(Instant::now());
         let sid = self.session.clone().unwrap_or_default();
@@ -127,11 +161,68 @@ impl<'a> Runner<'a> {
         self.log(Value::obj().with("cancel", reason));
     }
 
+    /// Which limit was hit, in numbers a person (or the calling model) can act on.
+    fn describe_cause(&self, reason: &str) -> Value {
+        let elapsed = self.t0.elapsed().as_secs_f64().round() as i64;
+        let c = Value::obj().with("reason", reason);
+        match reason {
+            "timeout" => {
+                let lim = self.spec.timeout.as_secs() as i64;
+                c.with("limit", "timeout_s").with("limit_value", lim).with("observed", elapsed).with("text", format!("wall time: the run had worked {} s, past timeout_s={} s", elapsed, lim))
+            }
+            "over_tokens" => {
+                let lim = self.spec.max_tokens as i64;
+                let obs = self.p.context as i64;
+                c.with("limit", "max_tokens").with("limit_value", lim).with("observed", obs).with(
+                    "text",
+                    format!("context: agy's context reached {} tokens, past max_tokens={} (a follow-up starts with the whole earlier conversation in its context)", obs, lim),
+                )
+            }
+            "over_budget" => {
+                let lim = self.spec.budget_pct;
+                let base = self.spec.baseline_weekly.map(|b| b as i64);
+                let now = self.weekly_now.map(|w| w as i64);
+                let dropped = match (base, now) {
+                    (Some(b), Some(n)) => b - n,
+                    _ => 0,
+                };
+                c.with("limit", "budget_pct").with("limit_value", lim).with("observed", dropped).with("weekly_at_start", base).with("weekly_now", now).with(
+                    "text",
+                    format!(
+                        "budget: the weekly quota of {} fell from {}% to {}% left ({} points) since the run started, reaching this run's budget of {:.0} points. The account is not out of quota; the drop is measured on the whole account, so other agy use at the same time counts too",
+                        quota::group_for_model(&self.spec.model),
+                        base.map(|b| b.to_string()).unwrap_or_else(|| "?".into()),
+                        now.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        dropped,
+                        lim
+                    ),
+                )
+            }
+            "too_many_rejections" => c.with("limit", "max_rejects").with("limit_value", self.spec.max_rejects as i64).with("observed", self.p.rejected as i64).with(
+                "text",
+                format!("rejections: {} tool calls were refused by the permission rules (max_rejects={})", self.p.rejected, self.spec.max_rejects),
+            ),
+            _ => c.with("limit", "cancel").with("text", "cancelled by the user"),
+        }
+    }
+
     fn tick(&mut self, on_progress: &mut dyn FnMut(&Progress)) -> Result<(), Stop> {
         self.p.elapsed = self.t0.elapsed().as_secs_f64();
         if let Some(rx) = &self.poll_rx {
             while let Ok(w) = rx.try_recv() {
                 self.weekly_now = Some(w);
+            }
+        }
+        if let (Some(base), Some(now)) = (self.spec.baseline_weekly, self.weekly_now) {
+            self.p.weekly_spent = Some(base as i64 - now as i64);
+        }
+        if let Some(deadline) = self.wrapup_deadline {
+            // the last short turn: stop it when its time is up or the human cancels
+            if self.cancel_sent.is_none() && (Instant::now() > deadline || self.spec.cancel_flag.exists()) {
+                self.cancel_sent = Some(Instant::now());
+                let sid = self.session.clone().unwrap_or_default();
+                let _ = self.agy.notify("session/cancel", Value::obj().with("sessionId", sid));
+                self.log(Value::obj().with("wrapup", "time is up"));
             }
         }
         if self.cancel_reason.is_none() {
@@ -211,6 +302,7 @@ impl<'a> Runner<'a> {
         let _ = self.agy.respond(id, result);
         if d.allow {
             self.p.allowed += 1;
+            self.last_reject = None;
             if kind == "execute" {
                 let cid = tool.str_of("toolCallId").unwrap_or("").to_string();
                 let cmd = ["CommandLine", "commandLine", "command", "cmd"].iter().find_map(|k| raw.str_of(k)).unwrap_or("").to_string();
@@ -220,6 +312,15 @@ impl<'a> Runner<'a> {
             }
         } else {
             self.p.rejected += 1;
+            let cmd = ["CommandLine", "commandLine", "command", "cmd"].iter().find_map(|k| raw.str_of(k)).map(|c| c.to_string());
+            let what = match cmd {
+                Some(c) if kind == "execute" => format!("run: {}", util::truncate_chars(&c.replace('\n', "\\n"), 500)),
+                _ => format!("{}: {}", kind, util::truncate_chars(&raw.to_json(), 300)),
+            };
+            if self.rejections.len() < 200 {
+                self.rejections.push(Rejection { what: what.clone(), reason: d.reason.clone(), at: (self.t0.elapsed().as_secs_f64() * 10.0).round() / 10.0 });
+            }
+            self.last_reject = Some((what, d.reason.clone()));
         }
         let shown = util::truncate_chars(&raw.to_json(), 600);
         self.log(Value::obj().with("decision", if d.allow { "allow" } else { "reject" }).with("why", d.reason).with("kind", kind).with("input", shown));
@@ -242,6 +343,15 @@ impl<'a> Runner<'a> {
             rest.split(|c: char| !(c.is_ascii_digit() || c == '-')).next()?.parse().ok()
         });
         let tree = self.spec.snap.as_ref().and_then(|s| s.tree().ok());
+        self.p.commands += 1;
+        self.p.last_command = util::truncate_chars(&cmd.replace('\n', " "), 160);
+        self.p.last_exit = exit;
+        self.p.last_out = u
+            .path(&["rawOutput", "output"])
+            .and_then(|v| v.as_str())
+            .and_then(|o| o.lines().rev().map(|l| l.trim()).find(|l| !l.is_empty()))
+            .map(|l| util::truncate_chars(l, 160))
+            .unwrap_or_default();
         if self.commands.len() < 500 {
             self.commands.push(CmdRec { cmd: util::truncate_chars(&cmd, 2000), exit, tree, at: (self.t0.elapsed().as_secs_f64() * 10.0).round() / 10.0 });
         }
@@ -359,6 +469,12 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
         exec_cmds: HashMap::new(),
         done_cmds: HashSet::new(),
         commands: Vec::new(),
+        rejections: Vec::new(),
+        cause: None,
+        wrapup_deadline: None,
+        last_reject: None,
+        wrapped_up: false,
+        continues: 0,
     };
     r.start_poller();
     let res = drive(&mut r, on_progress);
@@ -372,6 +488,10 @@ pub fn run_job(spec: &JobSpec, on_progress: &mut dyn FnMut(&Progress)) -> JobOut
     out.rejected = r.p.rejected;
     out.reply = std::mem::take(&mut r.reply);
     out.commands = std::mem::take(&mut r.commands);
+    out.rejections = std::mem::take(&mut r.rejections);
+    out.cause = r.cause.take();
+    out.wrapped_up = r.wrapped_up;
+    out.continues = r.continues;
     match res {
         Ok((stop, total)) => {
             out.stop_reason = stop;
@@ -425,14 +545,68 @@ fn drive(r: &mut Runner, on_progress: &mut dyn FnMut(&Progress)) -> Result<(Stri
     if m.get("error").is_some() {
         return Err(Stop::Died(format!("set_model {} failed: {}", r.spec.model, err_str(&m))));
     }
-    let content = Value::Arr(vec![Value::obj().with("type", "text").with("text", r.spec.prompt.as_str())]);
-    let id = r.agy.request("session/prompt", Value::obj().with("sessionId", sid.as_str()).with("prompt", content)).map_err(to_stop)?;
+    let mut text = r.spec.prompt.clone();
+    let mut total = 0u64;
+    let mut stop;
+    loop {
+        r.last_reject = None;
+        let (s, t) = prompt_once(r, &sid, &text, on_progress)?;
+        stop = s;
+        total += t;
+        // A refused tool call ends agy's turn, but not the task: tell agy what was refused and let it carry on.
+        let again = r.cancel_reason.is_none() && stop == "end_turn" && r.continues < r.spec.max_continues;
+        match (again, r.last_reject.clone()) {
+            (true, Some((what, why))) => {
+                r.continues += 1;
+                r.log(Value::obj().with("continue", r.continues as i64).with("after", util::truncate_chars(&what, 300)));
+                text = continue_prompt(&what, &why);
+            }
+            _ => break,
+        }
+    }
+    // Stopped by a limit: give agy one short last turn to write what it did (best effort, never fails the run).
+    let limit_stop = matches!(r.cancel_reason.as_deref(), Some("timeout" | "over_tokens" | "over_budget"));
+    if limit_stop && !r.spec.wrapup.is_zero() && !r.spec.cancel_flag.exists() {
+        let cause = r.cause.as_ref().and_then(|c| c.str_of("text")).unwrap_or("a limit was reached").to_string();
+        r.cancel_sent = None;
+        r.wrapup_deadline = Some(Instant::now() + r.spec.wrapup);
+        r.wrapped_up = true;
+        r.log(Value::obj().with("wrapup", "start"));
+        let wtext = wrapup_prompt(&r.spec.out_rel, &cause);
+        if let Ok((_, t)) = prompt_once(r, &sid, &wtext, on_progress) {
+            total += t;
+        }
+        r.log(Value::obj().with("wrapup", "end"));
+    }
+    r.log(Value::obj().with("stop", stop.as_str()).with("total_tokens", total));
+    Ok((stop, total))
+}
+
+fn prompt_once(r: &mut Runner, sid: &str, text: &str, on_progress: &mut dyn FnMut(&Progress)) -> Result<(String, u64), Stop> {
+    let content = Value::Arr(vec![Value::obj().with("type", "text").with("text", text)]);
+    let id = r.agy.request("session/prompt", Value::obj().with("sessionId", sid).with("prompt", content)).map_err(Stop::Died)?;
     let m = r.wait(id, on_progress)?;
     if m.get("error").is_some() {
         return Err(Stop::Died(format!("prompt failed: {}", err_str(&m))));
     }
     let stop = m.path(&["result", "stopReason"]).and_then(|s| s.as_str()).unwrap_or("unknown").to_string();
     let total = m.path(&["result", "usage", "totalTokens"]).and_then(|t| t.as_i64()).unwrap_or(0).max(0) as u64;
-    r.log(Value::obj().with("stop", stop.as_str()).with("total_tokens", total));
     Ok((stop, total))
+}
+
+fn continue_prompt(what: &str, why: &str) -> String {
+    format!(
+        "The host refused your last tool call, so it was NOT run: {}\nReason: {}\n\
+         This is not the end of the task. Choose another way that follows the hard rules (to change code, edit the file; never delete, move or rename; stay inside the current directory; no absolute paths) and carry on from where you were. Do not repeat the refused call. When you are finished, write the report.\n",
+        what, why
+    )
+}
+
+fn wrapup_prompt(out_rel: &str, cause: &str) -> String {
+    format!(
+        "The host stopped this run: {}.\n\
+         Do not start new work and do not run long commands. Leave the checkout exactly as it is now (everything you changed is kept and collected as a patch). \
+         In the next minute or two, write your report to `{}`: what you did, what works, what is unfinished or unverified, the last results you saw (scores, test output), and what you would do next. Keep it short.\n",
+        cause, out_rel
+    )
 }

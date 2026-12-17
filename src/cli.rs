@@ -21,7 +21,9 @@ const HELP: &str = "agy-bridge: delegate coding tasks from Claude Code to Antigr
 USAGE
   agy-bridge run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
                      [--input FILE]... [--path P]... [--out-name NAME] [--check CMD] [--max-tokens N] [--timeout S]
-                     [--budget PCT (default: the plan limit)] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N] [--allow-spend] [--allow-hits]
+                     [--budget PCT (default: the plan limit)] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N]
+                     [--wrapup SEC (a last turn to write the report after a limit stop; default 120, 0 = none)] [--max-continues N (send agy back after a refused call; default 3)]
+                     [--allow-spend] [--allow-hits]
                      [--no-wait] [--json]
   agy-bridge verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
   agy-bridge list    [--task ID] [--limit N] [--json]
@@ -29,7 +31,7 @@ USAGE
   agy-bridge wait    ID [--timeout S]               (run id or council id)
   agy-bridge cancel  RUN_ID
   agy-bridge logs    RUN_ID [--source agy|events|stderr|worker] [--tail N] [--level info|warn|error] [--all] [--redact] [--follow]
-  agy-bridge follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--no-wait]
+  agy-bridge follow  RUN_ID (--prompt TEXT | --prompt-file FILE) [--task ID] [--check CMD] [--max-new-tokens N (cap the context growth of this follow-up)] [--no-wait]
   agy-bridge council --models a,b[,c] (same options as run)
   agy-bridge usage   [--json]
   agy-bridge box login      (sign agy in INSIDE the box, once: separate from your keyring)
@@ -152,6 +154,15 @@ fn run_options(a: &Args, need_prompt: bool) -> Result<RunOptions, String> {
     }
     if let Some(n) = a.num::<u64>("max-rejects")? {
         o.max_rejects = n;
+    }
+    if let Some(n) = a.num::<u64>("max-new-tokens")? {
+        o.max_new_tokens = n;
+    }
+    if let Some(n) = a.num::<u64>("wrapup")? {
+        o.wrapup_s = n;
+    }
+    if let Some(n) = a.num::<u32>("max-continues")? {
+        o.max_continues = n;
     }
     if let Some(n) = a.num::<u64>("poll")? {
         o.poll_s = n;
