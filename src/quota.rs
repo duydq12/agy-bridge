@@ -171,6 +171,41 @@ pub fn check_guard(usage: &Usage, model: &str, g: &Guard) -> Result<(), String> 
 
 /// Rough weekly-quota cost of ONE run in percent points. Measured: hydrogen-high on a 51 KB diff ~ 2 %.
 /// Scaled by reasoning effort and input size; only used to refuse/ask before expensive jobs.
+/// The account tier: how many points of the weekly quota one run (or council) may use. Set by the human
+/// (`AGY_BRIDGE_PLAN` or `--plan`); Claude can only choose a lower number for a run, never a higher one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Plan {
+    Starter,
+    Pro,
+    Max,
+}
+
+impl Plan {
+    pub fn parse(s: &str) -> Result<Plan, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "starter" => Ok(Plan::Starter),
+            "pro" => Ok(Plan::Pro),
+            "max" => Ok(Plan::Max),
+            other => Err(format!("unknown plan {:?}: use starter, pro or max", other)),
+        }
+    }
+    /// Points of the weekly quota one run may use.
+    pub fn budget_pct(self) -> f64 {
+        match self {
+            Plan::Starter => 50.0,
+            Plan::Pro => 20.0,
+            Plan::Max => 10.0,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Plan::Starter => "starter",
+            Plan::Pro => "pro",
+            Plan::Max => "max",
+        }
+    }
+}
+
 pub fn estimate_weekly_pct(model: &str, input_bytes: u64) -> f64 {
     let base = if model.ends_with("-xhigh") {
         4.0
@@ -228,6 +263,14 @@ mod tests {
         assert!(normalize_model("").is_err());
         assert_eq!(group_for_model("gemini-4-neon-low"), GEMINI_GROUP);
         assert_eq!(group_for_model("claude-sonnet-5-5-low"), OTHER_GROUP);
+    }
+
+    #[test]
+    fn plans_have_three_clear_limits() {
+        assert_eq!(Plan::parse("Starter").unwrap().budget_pct(), 50.0);
+        assert_eq!(Plan::parse(" pro ").unwrap().budget_pct(), 20.0);
+        assert_eq!(Plan::parse("MAX").unwrap().budget_pct(), 10.0);
+        assert!(Plan::parse("ultra").unwrap_err().contains("starter, pro or max"));
     }
 
     #[test]

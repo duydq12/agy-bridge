@@ -11,6 +11,7 @@
 //! ```
 
 use crate::json::Value;
+use crate::quota;
 use crate::sandbox;
 use crate::util;
 use std::fs;
@@ -27,6 +28,8 @@ pub struct Config {
     pub box_home: Option<PathBuf>,
     /// Read-only toolchain mounts. None = `~/.cargo/bin` and `~/.rustup` when they exist.
     pub box_ro: Option<Vec<PathBuf>>,
+    /// Account tier = per-run quota limit. Default `pro`.
+    pub plan: quota::Plan,
     /// Binary used to spawn the detached worker (defaults to the current executable).
     pub worker_exe: PathBuf,
 }
@@ -42,7 +45,9 @@ impl Config {
         let worker_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agy-bridge"));
         let box_home = std::env::var("AGY_BRIDGE_BOX_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from);
         let box_ro = std::env::var("AGY_BRIDGE_BOX_RO").ok().map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect());
-        Config { home, agy_bin, bwrap, box_home, box_ro, worker_exe }
+        // The CLI validates AGY_BRIDGE_PLAN / --plan and refuses to start on a wrong value; here a missing or bad one is `pro`.
+        let plan = std::env::var("AGY_BRIDGE_PLAN").ok().and_then(|s| quota::Plan::parse(&s).ok()).unwrap_or(quota::Plan::Pro);
+        Config { home, agy_bin, bwrap, box_home, box_ro, plan, worker_exe }
     }
 
     pub fn box_home(&self) -> PathBuf {
@@ -265,7 +270,7 @@ mod tests {
 
     fn store() -> Store {
         let home = std::env::temp_dir().join(format!("agy_store_{}", util::random_hex(4)));
-        Store::new(Config { home, agy_bin: "agy".into(), bwrap: "bwrap".into(), box_home: None, box_ro: Some(Vec::new()), worker_exe: "x".into() })
+        Store::new(Config { home, agy_bin: "agy".into(), bwrap: "bwrap".into(), box_home: None, box_ro: Some(Vec::new()), plan: quota::Plan::Pro, worker_exe: "x".into() })
     }
 
     #[test]

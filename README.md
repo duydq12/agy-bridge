@@ -121,7 +121,7 @@ out / over budget / violation, `2` refused or usage error.
 2. **Scans the prompt and inputs** for e-mail addresses, API tokens / keys / private keys, `key = value` secrets, GPS
    coordinate pairs and words from `<home>/denylist.txt` (one per line; use it for personal names). A hit refuses the job;
    the message names the kind and line, never the matched text.
-3. Estimates the weekly-quota cost and refuses when it exceeds the budget (`--budget`, default 5 %; over MCP `budget_pct`, up to 20). Only a human can pass `--allow-spend`.
+3. Estimates the weekly-quota cost and refuses when it exceeds the budget (the **plan limit**, see [Plan](#plan-how-much-quota-one-run-may-use)). Only a human can pass `--allow-spend`.
 4. Checks the box (login, `bwrap` works, skills allowlist intact) and reads `agy usage` through it; refuses below `--min-weekly`
    (15 %) or the five-hour limit (10 %), or when it cannot read it.
 5. Exports `HEAD` of the repo into `<home>/runs/<id>/wt` (`git archive`, tracked files only, **no `.git`**, no symlinks, no `.env*`,
@@ -144,6 +144,22 @@ n=0; until [ -f '<run dir>/DONE' ] || ! kill -0 <worker pid> 2>/dev/null || [ $n
 
 Run it in the background (Bash `run_in_background` or Monitor), keep working, then call `agy_verify` / `agy_result` when it exits. The loop ends
 at the run's wall cap + 2 minutes, or when the worker process is gone, and then says "no DONE ... call agy_status". `agy_status` and `agy_list` never block.
+
+### Plan: how much quota one run may use
+
+One setting, three tiers. Set it once for your account (`AGY_BRIDGE_PLAN=starter|pro|max`, or `--plan` on the CLI; default `pro`; a wrong value refuses to start):
+
+| plan | one run (or council) may use, in points of the weekly quota |
+|---|---|
+| `starter` | 50 |
+| `pro` | 20 |
+| `max` | 10 |
+
+This is the default budget of every run, over MCP too. It is enforced twice: a run whose estimated cost is above it is refused up front, and while a run is going
+the weekly quota is polled and the run is cancelled (`over_budget`) once the quota has dropped by that many points. `--budget PCT` (CLI) or `budget_pct` (MCP) can only choose
+a **lower** number for one run; Claude cannot exceed the plan, a human can on the CLI with `--budget` and `--allow-spend`. In a plugin install, set the variable where Claude
+Code gets its environment, for example `"env": {"AGY_BRIDGE_PLAN": "starter"}` in `~/.claude/settings.json`. The tiers are your choice of limits, not figures read from Google:
+`agy usage` only reports percentages, so check what a real run costs on your account (`show` prints `spent=N%`).
 
 ### Patch, receipt and verify
 
@@ -237,7 +253,7 @@ untrusted with a per-call nonce (log lines can echo file or model text); the hea
 Tools: `agy_run` (async, returns a run id), `agy_status` (non-blocking), `agy_wait` (blocking, short final check only), `agy_verify`, `agy_result`, `agy_list`, `agy_cancel`, `agy_follow`,
 `agy_council`, `agy_usage`, `agy_logs`. `agy_run` accepts `prompt repo model task_id diff inputs paths out_name max_tokens timeout_s
 budget_pct check`. `allow_spend`, `allow_hits`, the quota thresholds, the box and the skills allowlist are **not** reachable from MCP:
-`budget_pct` defaults to 5 and a caller may raise it up to a hard cap of 20 (`MAX_MCP_BUDGET_PCT`; the human's `--allow-spend` stays CLI-only), inputs must lie inside the repo, `check` is `builtin:*` or a name in `<home>/checks/`.
+`budget_pct` is optional and can only **lower** the plan limit for one run (the human's `--allow-spend` stays CLI-only), inputs must lie inside the repo, `check` is `builtin:*` or a name in `<home>/checks/`.
 `agy_result` returns a short summary (status, `changed=N files +a/-d`, `green_at_final=K`, patch path), the path of the full report and the
 report text (up to `max_chars`) between `<<<AGY-UNTRUSTED nonce>>>` markers with a fresh random nonce per call.
 
@@ -282,7 +298,7 @@ is invisible, an env secret is invisible, writes to `$HOME` do not reach the rea
 
 On top of the rules, the **snapshots** catch what slips through: a deleted tracked file, a write inside `.git` or a nested repository
 voids the run (`violation`, no patch). Also: no `--dangerously-skip-permissions`; the secrets scanner and denylist; quota guard and caps;
-MCP callers cannot lift the scan, check or quota-threshold restrictions, and can raise the budget only up to 20 points.
+MCP callers cannot lift the scan, check, budget or quota-threshold restrictions: the plan limit is set by the human.
 
 Limits to know:
 
@@ -292,7 +308,7 @@ Limits to know:
 * A `git init`/`clone` is rejected because a nested repository would break the snapshot; the checkout has no `.git`, so agy's own
   `git status` fails with exit 128 (seen in the real run) and it carries on. Build output that is not in your `.gitignore` is snapshotted too and
   can bloat the patch: ignore it.
-* The run keeps going with no human approving steps; the cost is bounded by `--max-tokens`, `--timeout`, `--budget` and the quota guard.
+* The run keeps going with no human approving steps; the cost is bounded by the plan limit, `--max-tokens`, `--timeout` and the quota guard.
 * Prompts and the exported files are sent to Google. The scanner is heuristic (names cannot be detected: use the denylist). Do not
   hand it confidential repositories.
 * Reading agy output as instructions is the main risk for the *calling* model: hence the fence, the nonce, and the check hook.
@@ -302,7 +318,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 126 tests, no quota, no network
+cargo test        # 137 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

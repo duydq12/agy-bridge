@@ -534,7 +534,8 @@ fn council_runs_models_side_by_side() {
 #[test]
 fn council_budget_is_for_the_whole_council() {
     let e = Env::new();
-    let o = e.opts("x");
+    let mut o = e.opts("x");
+    o.budget_pct = 5.0; // lower than the plan limit (pro = 20)
     let three = ["hydrogen-high".to_string(), "neon-high".to_string(), "carbon-high".to_string()];
     let err = core::start_council(&e.store, &o, &three).unwrap_err();
     assert!(err.contains("estimated council cost 6.0%"), "{}", err);
@@ -794,4 +795,19 @@ fn a_violation_and_a_dead_worker_also_write_done() {
     let m = core::get_run(&e.store, &l.run_id).unwrap(); // the reconciler marks it failed
     assert_eq!(st(&m), "failed");
     assert_eq!(done_text(&e, &l.run_id).unwrap(), format!("failed {}\n", l.run_id));
+}
+
+#[test]
+fn the_plan_sets_the_default_budget_of_every_run() {
+    let e = Env::new(); // plan pro
+    let l = core::start_run(&e.store, &e.opts("x")).unwrap();
+    let m = core::wait_run(&e.store, &l.run_id, Duration::from_secs(60)).unwrap();
+    assert_eq!(m.get("budget_pct").and_then(|v| v.as_f64()), Some(20.0), "{}", m.pretty());
+    let req = e.store.read_request(&l.run_id).unwrap();
+    assert_eq!(req.get("budget_pct").and_then(|v| v.as_f64()), Some(20.0));
+    // the plan is only the default: an explicit lower budget wins
+    let mut o = e.opts("x");
+    o.budget_pct = 4.0;
+    let l2 = core::start_run(&e.store, &o).unwrap();
+    assert_eq!(e.store.read_request(&l2.run_id).unwrap().get("budget_pct").and_then(|v| v.as_f64()), Some(4.0));
 }

@@ -21,7 +21,7 @@ const HELP: &str = "agy-bridge: delegate coding tasks from Claude Code to Antigr
 USAGE
   agy-bridge run     (--prompt TEXT | --prompt-file FILE|-) [--repo DIR] [--model M] [--task ID] [--diff RANGE]
                      [--input FILE]... [--path P]... [--out-name NAME] [--check CMD] [--max-tokens N] [--timeout S]
-                     [--budget PCT] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N] [--allow-spend] [--allow-hits]
+                     [--budget PCT (default: the plan limit)] [--min-weekly PCT] [--max-input-kb KB] [--max-rejects N] [--allow-spend] [--allow-hits]
                      [--no-wait] [--json]
   agy-bridge verify  RUN_ID [--repo DIR]           (does the patch apply? which tests did agy already prove? read-only)
   agy-bridge list    [--task ID] [--limit N] [--json]
@@ -41,8 +41,8 @@ USAGE
   agy-bridge check cited-lines [--file OUT] [--root DIR]
   agy-bridge help
 
-GLOBAL  --home DIR (store, default ~/.agy-bridge)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
-ENV     AGY_BRIDGE_HOME, AGY_BRIDGE_BIN, AGY_BRIDGE_BWRAP, AGY_BRIDGE_BOX_HOME, AGY_BRIDGE_BOX_RO (read-only toolchain
+GLOBAL  --plan starter|pro|max (account tier = quota points one run may use: 50 / 20 / 10; default pro)   --home DIR (store, default ~/.agy-bridge)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
+ENV     AGY_BRIDGE_PLAN, AGY_BRIDGE_HOME, AGY_BRIDGE_BIN, AGY_BRIDGE_BWRAP, AGY_BRIDGE_BOX_HOME, AGY_BRIDGE_BOX_RO (read-only toolchain
         mounts, colon separated; default ~/.cargo/bin and ~/.rustup)
 
 agy runs in a throwaway checkout of HEAD inside a bubblewrap box (empty $HOME, cleared environment, only the checkout
@@ -239,6 +239,11 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
     let mut cfg = Config::from_env();
     if let Some(h) = a.get("home") {
         cfg.home = PathBuf::from(h);
+    }
+    if let Some(p) = a.get("plan") {
+        cfg.plan = quota::Plan::parse(p)?;
+    } else if let Some(v) = std::env::var("AGY_BRIDGE_PLAN").ok().filter(|v| !v.trim().is_empty()) {
+        cfg.plan = quota::Plan::parse(&v).map_err(|e| format!("AGY_BRIDGE_PLAN: {}", e))?;
     }
     if let Some(b) = a.get("agy") {
         cfg.agy_bin = b.clone();

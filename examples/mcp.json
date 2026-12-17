@@ -5,7 +5,8 @@
       "args": ["mcp"],
       "env": {
         "AGY_BRIDGE_HOME": "/home/YOU/.agy-bridge",
-        "AGY_BRIDGE_BIN": "/home/YOU/.gemini/bin/agy"
+        "AGY_BRIDGE_BIN": "/home/YOU/.gemini/bin/agy",
+        "AGY_BRIDGE_PLAN": "pro"
       }
     }
   }

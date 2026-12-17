@@ -47,6 +47,7 @@ impl Env {
             bwrap: env!("CARGO_BIN_EXE_fake_bwrap").to_string(),
             box_home: Some(box_home),
             box_ro: Some(Vec::new()),
+            plan: agy_bridge::quota::Plan::Pro,
             worker_exe: PathBuf::from(env!("CARGO_BIN_EXE_agy-bridge")),
         };
         Env { root, repo, state, shim, store: Store::new(cfg) }

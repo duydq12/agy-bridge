@@ -67,7 +67,7 @@ impl Default for RunOptions {
             export_paths: Vec::new(),
             max_tokens: 600_000,
             timeout_s: 1800,
-            budget_pct: 5.0,
+            budget_pct: 0.0, // 0 = the plan limit (see effective_budget)
             min_weekly: 15,
             min_five_hour: 10,
             check: None,
@@ -170,8 +170,20 @@ pub struct Launched {
     pub run_id: String,
 }
 
+/// Quota points one run may use: what the caller asked for, else the account plan's limit.
+pub fn effective_budget(store: &Store, o: &RunOptions) -> f64 {
+    if o.budget_pct > 0.0 {
+        o.budget_pct
+    } else {
+        store.cfg.plan.budget_pct()
+    }
+}
+
 /// Validate, guard, export and spawn the worker. `follow` = the parent's meta.
 pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<Launched, String> {
+    let mut resolved = o.clone();
+    resolved.budget_pct = effective_budget(store, o);
+    let o = &resolved;
     let model = quota::normalize_model(&o.model)?;
     let task_id = clean_task_id(&o.task_id)?;
     if o.prompt.trim().is_empty() {
@@ -534,7 +546,7 @@ pub fn worker_main(store: &Store, run_id: &str) -> Result<(), String> {
         stderr_path: dir.join("agy.stderr"),
         timeout: Duration::from_secs(req.i64_of("timeout_s").unwrap_or(1800).max(1) as u64),
         max_tokens: req.i64_of("max_tokens").unwrap_or(0).max(0) as u64,
-        budget_pct: req.get("budget_pct").and_then(|v| v.as_f64()).unwrap_or(5.0),
+        budget_pct: req.get("budget_pct").and_then(|v| v.as_f64()).unwrap_or_else(|| store.cfg.plan.budget_pct()),
         baseline_weekly: req.i64_of("baseline_weekly").map(|b| b as u32),
         poll: Duration::from_secs(req.i64_of("poll_s").unwrap_or(120).max(0) as u64),
         grace: Duration::from_secs(req.i64_of("grace_s").unwrap_or(20).max(0) as u64),
@@ -1102,6 +1114,9 @@ pub fn start_council(store: &Store, o: &RunOptions, models: &[String]) -> Result
     if models.len() < 2 || models.len() > 3 {
         return Err("a council needs 2 or 3 models".into());
     }
+    let mut resolved = o.clone();
+    resolved.budget_pct = effective_budget(store, o);
+    let o = &resolved;
     let mut norm: Vec<String> = Vec::new();
     for m in models {
         let n = quota::normalize_model(m)?;

@@ -206,3 +206,13 @@ fn logs_follow_streams_a_running_run_and_stops_when_it_ends() {
     assert_eq!(o.status.code(), Some(0));
     assert!(t1.elapsed() < std::time::Duration::from_secs(5));
 }
+
+#[test]
+fn an_unknown_plan_is_refused_not_guessed() {
+    let e = Env::new();
+    let o = cli(&e, &["list", "--plan", "ultra"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("starter, pro or max"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new(env!("CARGO_BIN_EXE_agy-bridge")).args(["--home"]).arg(&e.store.cfg.home).arg("list").env("AGY_BRIDGE_PLAN", "gold").output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("AGY_BRIDGE_PLAN"), "{}", String::from_utf8_lossy(&o.stderr));
+}

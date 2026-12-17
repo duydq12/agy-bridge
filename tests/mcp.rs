@@ -18,6 +18,10 @@ struct Mcp {
 
 impl Mcp {
     fn start(e: &Env) -> Mcp {
+        Mcp::start_with_plan(e, "pro")
+    }
+
+    fn start_with_plan(e: &Env, plan: &str) -> Mcp {
         let mut child = Command::new(env!("CARGO_BIN_EXE_agy-bridge"))
             .args(["mcp", "--home"])
             .arg(&e.store.cfg.home)
@@ -26,6 +30,7 @@ impl Mcp {
             .env("AGY_BRIDGE_BWRAP", env!("CARGO_BIN_EXE_fake_bwrap"))
             .env("AGY_BRIDGE_BOX_HOME", e.store.cfg.box_home())
             .env("AGY_BRIDGE_BOX_RO", "")
+            .env("AGY_BRIDGE_PLAN", plan)
             .current_dir(&e.repo)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -217,10 +222,11 @@ fn refusals_are_tool_errors_not_protocol_errors() {
     assert!(err && t.contains("not allowed over MCP"), "{}", t);
     let mut a = args("x");
     a.set("models", vec![Value::from("hydrogen-high"), Value::from("neon-high"), Value::from("carbon-high")]);
+    a.set("budget_pct", 5i64); // the caller lowers the plan limit (20) below the 6 % estimate
     let (t, err) = m.tool("agy_council", a);
     assert!(err && t.contains("estimated council cost"), "{}", t);
     let mut a = args("x");
-    a.set("budget_pct", 50i64); // far above the hard cap of 20: clamped, not an error
+    a.set("budget_pct", 50i64); // above the plan limit: clamped to it, not an error
     a.set("model", "hydrogen-xhigh");
     a.set("inputs", vec![Value::from("/etc/hostname")]);
     let (t, err) = m.tool("agy_run", a);
@@ -364,26 +370,33 @@ fn the_wait_command_stops_when_the_worker_is_gone() {
 }
 
 #[test]
-fn a_caller_can_raise_the_budget_so_a_dearer_council_is_accepted() {
+fn the_plan_limits_a_run_and_the_caller_can_only_lower_it() {
+    let models = || vec![Value::from("hydrogen-xhigh"), Value::from("neon-xhigh"), Value::from("carbon-xhigh")];
+    let council = |m: &mut Mcp, budget: Option<i64>| {
+        let mut a = args("compare\nFAKE: cite=src/a.rs:1");
+        a.set("models", models());
+        if let Some(b) = budget {
+            a.set("budget_pct", b);
+        }
+        m.tool("agy_council", a)
+    };
+    // 3 x 4 % = 12 %. Max plan (10): refused, and asking for more does not help.
     let e = Env::new();
-    let mut m = Mcp::start(&e);
-    let models = || vec![Value::from("hydrogen-high"), Value::from("neon-high"), Value::from("carbon-high")];
-    // 3 x 2 % = 6 % > the default budget of 5: refused
-    let mut a = args("x");
-    a.set("models", models());
-    let (t, err) = m.tool("agy_council", a);
-    assert!(err && t.contains("estimated council cost") && t.contains("budget of 5.0%"), "{}", t);
-    // the caller raises it to 10: accepted
-    let mut a = args("compare\nFAKE: cite=src/a.rs:1");
-    a.set("models", models());
-    a.set("budget_pct", 10i64);
-    let (t, err) = m.tool("agy_council", a);
-    assert!(!err && t.contains("started council"), "{}", t);
-    // and the caller can still lower it: a budget of 1 refuses even this
-    let mut a = args("x");
-    a.set("models", models());
-    a.set("model", "hydrogen-xhigh");
-    a.set("budget_pct", 1i64);
-    let (t, err) = m.tool("agy_council", a);
-    assert!(err && t.contains("budget of 1.0%"), "{}", t);
+    let mut m = Mcp::start_with_plan(&e, "max");
+    let (t, err) = council(&mut m, None);
+    assert!(err && t.contains("estimated council cost 12.0%") && t.contains("budget of 10.0%"), "{}", t);
+    let (t, err) = council(&mut m, Some(50));
+    assert!(err && t.contains("budget of 10.0%"), "{}", t);
+    // Pro (20) and Starter (50): accepted by default
+    for plan in ["pro", "starter"] {
+        let e = Env::new();
+        let mut m = Mcp::start_with_plan(&e, plan);
+        let (t, err) = council(&mut m, None);
+        assert!(!err && t.contains("started council"), "{}: {}", plan, t);
+    }
+    // the caller can lower it under a roomy plan
+    let e = Env::new();
+    let mut m = Mcp::start_with_plan(&e, "starter");
+    let (t, err) = council(&mut m, Some(8));
+    assert!(err && t.contains("budget of 8.0%"), "{}", t);
 }
