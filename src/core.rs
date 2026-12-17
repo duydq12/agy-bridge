@@ -155,7 +155,7 @@ fn spawn_worker(store: &Store, run_id: &str, agy_script: &Path) -> Result<i64, S
     let dir = store.run_dir(run_id)?;
     let log = fs::OpenOptions::new().create(true).append(true).open(dir.join("worker.log")).map_err(|e| e.to_string())?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(&store.cfg.worker_exe);
+    let mut cmd = Command::new(worker_program(&store.cfg.worker_exe));
     cmd.arg("worker");
     let child = cmd
         .arg("--box-home")
@@ -1043,6 +1043,17 @@ pub fn gc_agy_sessions(store: &Store, older_than_days: f64, execute: bool) -> Re
 
 pub fn get_run(store: &Store, id: &str) -> Result<Value, String> {
     Ok(store.reconcile(store.read_meta(id)?))
+}
+
+/// The program that runs a worker: this very binary. When a plugin update or reinstall removed the file this server was started from
+/// (Linux then reports the path with a " (deleted)" suffix, or the path is simply gone), `/proc/self/exe` still runs the same
+/// version, so a long-lived MCP server keeps working until it is restarted.
+pub fn worker_program(exe: &Path) -> PathBuf {
+    let proc_self = Path::new("/proc/self/exe");
+    if !exe.exists() && proc_self.exists() {
+        return proc_self.to_path_buf();
+    }
+    exe.to_path_buf()
 }
 
 fn shell_quote(s: &str) -> String {

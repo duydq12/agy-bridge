@@ -365,7 +365,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 166 tests, no quota, no network
+cargo test        # 167 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

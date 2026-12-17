@@ -195,15 +195,16 @@ impl<'a> Runner<'a> {
                     (Some(b), Some(n)) => b - n,
                     _ => 0,
                 };
-                c.with("limit", "budget_pct").with("limit_value", lim).with("observed", dropped).with("weekly_at_start", base).with("weekly_now", now).with(
+                c.with("limit", "budget_pct").with("limit_value", lim).with("observed", dropped).with("weekly_at_start", base).with("weekly_now", now).with("run_context_tokens", self.p.context as i64).with(
                     "text",
                     format!(
-                        "budget: the weekly quota of {} fell from {}% to {}% left ({} points) since the run started, reaching this run's budget of {:.0} points, and two readings in a row agreed. The account is not out of quota; the drop is measured on the whole account, so other agy use at the same time counts too",
+                        "budget: the weekly quota of {} fell from {}% to {}% left ({} points) since the run started, reaching this run's budget of {:.0} points, and two readings in a row agreed. The account is not out of quota; the drop is measured on the whole account, so other agy use at the same time counts too (this run's own context is only {}k tokens: when that is small, most of the drop is probably not this run's)",
                         quota::group_for_model(&self.spec.model),
                         base.map(|b| b.to_string()).unwrap_or_else(|| "?".into()),
                         now.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
                         dropped,
-                        lim
+                        lim,
+                        self.p.context / 1000
                     ),
                 )
             }

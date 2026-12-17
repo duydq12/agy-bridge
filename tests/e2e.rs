@@ -690,6 +690,14 @@ fn gc_runs_also_cleans_the_agy_conversation_of_the_removed_run() {
 }
 
 #[test]
+fn a_worker_starts_even_when_the_servers_own_file_was_replaced() {
+    let here = std::env::current_exe().unwrap();
+    assert_eq!(core::worker_program(&here), here, "an existing file is used as it is");
+    let gone = std::path::PathBuf::from("/nonexistent/agy-bridge (deleted)");
+    assert_eq!(core::worker_program(&gone), std::path::PathBuf::from("/proc/self/exe"));
+}
+
+#[test]
 fn council_runs_models_side_by_side() {
     let e = Env::new();
     let mut o = e.opts("compare\nFAKE: cite=src/a.rs:1");
