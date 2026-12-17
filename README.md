@@ -161,8 +161,21 @@ a **lower** number for one run; Claude cannot exceed the plan, a human can on th
 means the install does not ask; pick or change it with `/plugin configure agy-bridge@agy-bridge` (or `claude plugin install agy-bridge@agy-bridge --config plan=starter`,
 or `claude plugin configure agy-bridge@agy-bridge`), then `/reload-plugins` or `/mcp` to reconnect. Claude Code stores it under `pluginConfigs` in your `settings.json` and
 passes it to the server as `AGY_BRIDGE_PLAN`. Outside the plugin, set `AGY_BRIDGE_PLAN` or `--plan` yourself. Claude sees the configured plan in the first line of `agy_usage`.
+When a run is stopped by a limit, the status line names it with the numbers (`stopped=budget_pct(7/5)`, `spent=7%/budget=5`, `max_tokens(528000/500000)`, `timeout_s(1604/1800)`, `max_rejects`) and
+`stop_cause` in `meta.json` holds the details (where the budget came from, quota at the start and now). `over_budget` is **never** "the account is out of quota": it is this run's budget.
 The tiers are your choice of limits, not figures read from Google:
 `agy usage` only reports percentages, so check what a real run costs on your account (`show` prints `spent=N%`).
+
+### When a run is cut short
+
+A stop by wall time, context cap or budget does not throw the work away. The patch is whatever the checkout held at that moment (possibly unfinished; the warning says so), and agy then
+gets **one last short turn** (`--wrapup SEC`, default 120, 0 = off; a human `cancel` never gets one) to write its report: what it did, what works, what is unfinished, the last results. This
+turn can spend a little beyond the budget, bounded by its seconds. A refused tool call (a forbidden command) ends agy's turn, but not the task: agy is told what was refused and why and sent back
+to continue (`--max-continues`, default 3). Every refusal is a `REJECTED` line in `commands.log`.
+
+While a run works, `agy_status` (and `show`) report the commands run so far, the last command with its exit code and last output line, the context size and the quota spent so far
+(updated every few seconds; the quota every `poll_s`). A follow-up inherits the old context, so `--max-new-tokens N` / `max_new_tokens` caps how much it may *grow*.
+`__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules` and `.DS_Store` never count as changes and never enter a patch.
 
 ### Patch, receipt and verify
 
@@ -321,7 +334,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 137 tests, no quota, no network
+cargo test        # 144 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL
