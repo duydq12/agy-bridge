@@ -9,5 +9,18 @@
     "mcp",
     "acp"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "userConfig": {
+    "plan": {
+      "type": "string",
+      "title": "Account plan",
+      "description": "Your Antigravity / Google plan. It sets how many points of the weekly quota one agy run may use: starter 50, pro 20, max 10. Claude can only lower it for a run.",
+      "options": [
+        "starter",
+        "pro",
+        "max"
+      ],
+      "default": "pro"
+    }
+  }
 }

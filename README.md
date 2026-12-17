@@ -157,8 +157,11 @@ One setting, three tiers. Set it once for your account (`AGY_BRIDGE_PLAN=starter
 
 This is the default budget of every run, over MCP too. It is enforced twice: a run whose estimated cost is above it is refused up front, and while a run is going
 the weekly quota is polled and the run is cancelled (`over_budget`) once the quota has dropped by that many points. `--budget PCT` (CLI) or `budget_pct` (MCP) can only choose
-a **lower** number for one run; Claude cannot exceed the plan, a human can on the CLI with `--budget` and `--allow-spend`. In a plugin install, set the variable where Claude
-Code gets its environment, for example `"env": {"AGY_BRIDGE_PLAN": "starter"}` in `~/.claude/settings.json`. The tiers are your choice of limits, not figures read from Google:
+a **lower** number for one run; Claude cannot exceed the plan, a human can on the CLI with `--budget` and `--allow-spend`. **In a plugin install the plan is a plugin option** (`userConfig`, a picker with `starter`, `pro`, `max`, default `pro`; needs Claude Code 2.1.271+). The default
+means the install does not ask; pick or change it with `/plugin configure agy-bridge@agy-bridge` (or `claude plugin install agy-bridge@agy-bridge --config plan=starter`,
+or `claude plugin configure agy-bridge@agy-bridge`), then `/reload-plugins` or `/mcp` to reconnect. Claude Code stores it under `pluginConfigs` in your `settings.json` and
+passes it to the server as `AGY_BRIDGE_PLAN`. Outside the plugin, set `AGY_BRIDGE_PLAN` or `--plan` yourself. Claude sees the configured plan in the first line of `agy_usage`.
+The tiers are your choice of limits, not figures read from Google:
 `agy usage` only reports percentages, so check what a real run costs on your account (`show` prints `spent=N%`).
 
 ### Patch, receipt and verify
