@@ -148,6 +148,33 @@ impl Default for Guard {
     }
 }
 
+impl Guard {
+    /// The thresholds the human configured (`AGY_BRIDGE_MIN_WEEKLY`, `AGY_BRIDGE_MIN_FIVE_HOUR`, whole percent 0-100).
+    /// An empty value, or a plugin placeholder that was never filled in (starts with "$"), means "not set": the default.
+    pub fn parse(weekly: Option<&str>, five_hour: Option<&str>) -> Result<Guard, String> {
+        let one = |name: &str, v: Option<&str>, default: u32| -> Result<u32, String> {
+            match v.map(|s| s.trim()).filter(|s| !s.is_empty() && !s.starts_with('$')) {
+                None => Ok(default),
+                Some(t) => t.parse::<u32>().ok().filter(|n| *n <= 100).ok_or_else(|| format!("{}: {:?} is not a whole number from 0 to 100", name, t)),
+            }
+        };
+        let d = Guard::default();
+        Ok(Guard { min_weekly: one("AGY_BRIDGE_MIN_WEEKLY", weekly, d.min_weekly)?, min_five_hour: one("AGY_BRIDGE_MIN_FIVE_HOUR", five_hour, d.min_five_hour)? })
+    }
+
+    pub fn from_env() -> Result<Guard, String> {
+        Guard::parse(std::env::var("AGY_BRIDGE_MIN_WEEKLY").ok().as_deref(), std::env::var("AGY_BRIDGE_MIN_FIVE_HOUR").ok().as_deref())
+    }
+
+    /// "guard: no run starts when less than 15% of the weekly or 10% of the five-hour quota is left (set by the human)".
+    pub fn line(&self) -> String {
+        format!(
+            "guard: no run starts when less than {}% of the weekly or {}% of the five-hour quota is left (set by the human; the caller cannot lower it)",
+            self.min_weekly, self.min_five_hour
+        )
+    }
+}
+
 /// Fail when the quota of the model's group is below the thresholds or unreadable.
 pub fn check_guard(usage: &Usage, model: &str, g: &Guard) -> Result<(), String> {
     let name = group_for_model(model);
@@ -227,6 +254,21 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "Gemini Models\tWeekly Limit Remaining\t35%\t2026-12-20T10:57:46Z\nGemini Models\tFive Hour Limit Remaining\t87%\t2026-12-16T11:58:35Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\n";
+
+    #[test]
+    fn the_guard_thresholds_are_configurable_and_validated() {
+        let g = Guard::parse(None, None).unwrap();
+        assert_eq!((g.min_weekly, g.min_five_hour), (15, 10));
+        let g = Guard::parse(Some("5"), Some("0")).unwrap();
+        assert_eq!((g.min_weekly, g.min_five_hour), (5, 0));
+        // an empty value or an unfilled plugin placeholder means "not set"
+        let g = Guard::parse(Some(""), Some("${user_config.min_five_hour}")).unwrap();
+        assert_eq!((g.min_weekly, g.min_five_hour), (15, 10));
+        for bad in ["101", "-1", "abc", "1.5"] {
+            assert!(Guard::parse(Some(bad), None).unwrap_err().contains("AGY_BRIDGE_MIN_WEEKLY"), "{}", bad);
+        }
+        assert!(Guard::parse(Some("5"), None).unwrap().line().contains("less than 5% of the weekly"));
+    }
 
     #[test]
     fn parses_table() {

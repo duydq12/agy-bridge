@@ -39,8 +39,9 @@ pub struct RunOptions {
     pub max_tokens: u64,
     pub timeout_s: u64,
     pub budget_pct: f64,
-    pub min_weekly: u32,
-    pub min_five_hour: u32,
+    /// Per-run override of the configured guard (CLI only: a human choice, never reachable from MCP). None = the configured value.
+    pub min_weekly: Option<u32>,
+    pub min_five_hour: Option<u32>,
     pub check: Option<String>,
     pub max_input_kb: u64,
     pub poll_s: u64,
@@ -81,8 +82,8 @@ impl Default for RunOptions {
             max_tokens: 600_000,
             timeout_s: 1800,
             budget_pct: 0.0, // 0 = the plan limit (see effective_budget)
-            min_weekly: 15,
-            min_five_hour: 10,
+            min_weekly: None,
+            min_five_hour: None,
             check: None,
             max_input_kb: 60,
             poll_s: 120,
@@ -221,6 +222,11 @@ pub fn plan_line(store: &Store) -> String {
     )
 }
 
+/// What `agy_usage` / `usage` print under the plan line: the quota thresholds below which no run starts.
+pub fn guard_line(store: &Store) -> String {
+    store.cfg.guard.line()
+}
+
 /// Validate, guard, export and spawn the worker. `follow` = the parent's meta.
 pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<Launched, String> {
     let mut resolved = o.clone();
@@ -300,7 +306,7 @@ pub fn launch(store: &Store, o: &RunOptions, follow: Option<&Value>) -> Result<L
 
     // Quota guard.
     let usage = quota::read_usage(&generic.to_string_lossy())?;
-    quota::check_guard(&usage, &model, &Guard { min_weekly: o.min_weekly, min_five_hour: o.min_five_hour })?;
+    quota::check_guard(&usage, &model, &Guard { min_weekly: o.min_weekly.unwrap_or(store.cfg.guard.min_weekly), min_five_hour: o.min_five_hour.unwrap_or(store.cfg.guard.min_five_hour) })?;
     let group = quota::group_for_model(&model);
     let baseline = usage.group(group).and_then(|g| g.weekly);
 

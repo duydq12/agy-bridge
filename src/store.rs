@@ -32,6 +32,8 @@ pub struct Config {
     pub plan: quota::Plan,
     /// Binary used to spawn the detached worker (defaults to the current executable).
     pub worker_exe: PathBuf,
+    /// Quota thresholds below which no run starts (set by the human).
+    pub guard: quota::Guard,
 }
 
 impl Config {
@@ -47,7 +49,9 @@ impl Config {
         let box_ro = std::env::var("AGY_BRIDGE_BOX_RO").ok().map(|v| v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect());
         // The CLI validates AGY_BRIDGE_PLAN / --plan and refuses to start on a wrong value; here a missing or bad one is `pro`.
         let plan = std::env::var("AGY_BRIDGE_PLAN").ok().and_then(|s| quota::Plan::parse(&s).ok()).unwrap_or(quota::Plan::Pro);
-        Config { home, agy_bin, bwrap, box_home, box_ro, plan, worker_exe }
+        // a bad value is reported by the CLI at start-up; here it falls back to the defaults
+        let guard = quota::Guard::from_env().unwrap_or_default();
+        Config { home, agy_bin, bwrap, box_home, box_ro, plan, worker_exe, guard }
     }
 
     pub fn box_home(&self) -> PathBuf {
@@ -273,7 +277,7 @@ mod tests {
 
     fn store() -> Store {
         let home = std::env::temp_dir().join(format!("agy_store_{}", util::random_hex(4)));
-        Store::new(Config { home, agy_bin: "agy".into(), bwrap: "bwrap".into(), box_home: None, box_ro: Some(Vec::new()), plan: quota::Plan::Pro, worker_exe: "x".into() })
+        Store::new(Config { home, agy_bin: "agy".into(), bwrap: "bwrap".into(), box_home: None, box_ro: Some(Vec::new()), plan: quota::Plan::Pro, worker_exe: "x".into(), guard: quota::Guard::default() })
     }
 
     #[test]

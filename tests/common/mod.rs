@@ -49,6 +49,7 @@ impl Env {
             box_ro: Some(Vec::new()),
             plan: agy_bridge::quota::Plan::Pro,
             worker_exe: PathBuf::from(env!("CARGO_BIN_EXE_agy-bridge")),
+            guard: agy_bridge::quota::Guard::default(),
         };
         Env { root, repo, state, shim, store: Store::new(cfg) }
     }

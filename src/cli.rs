@@ -48,7 +48,7 @@ USAGE
   agy-bridge help
 
 GLOBAL  --plan starter|pro|max (account tier = quota points one run may use: 50 / 20 / 10; default pro)   --home DIR (store, default ~/.agy-bridge)   --agy PATH (agy binary)   --box-home DIR (agy sign-in and sessions)
-ENV     AGY_BRIDGE_PLAN, AGY_BRIDGE_HOME, AGY_BRIDGE_BIN, AGY_BRIDGE_BWRAP, AGY_BRIDGE_BOX_HOME, AGY_BRIDGE_BOX_RO (read-only toolchain
+ENV     AGY_BRIDGE_PLAN, AGY_BRIDGE_MIN_WEEKLY, AGY_BRIDGE_MIN_FIVE_HOUR (quota guard, default 15 and 10), AGY_BRIDGE_HOME, AGY_BRIDGE_BIN, AGY_BRIDGE_BWRAP, AGY_BRIDGE_BOX_HOME, AGY_BRIDGE_BOX_RO (read-only toolchain
         mounts, colon separated; default ~/.cargo/bin and ~/.rustup)
 
 agy runs in a throwaway checkout of HEAD inside a bubblewrap box (empty $HOME, cleared environment, only the checkout
@@ -148,10 +148,10 @@ fn run_options(a: &Args, need_prompt: bool) -> Result<RunOptions, String> {
         o.budget_pct = n;
     }
     if let Some(n) = a.num::<u32>("min-weekly")? {
-        o.min_weekly = n;
+        o.min_weekly = Some(n);
     }
     if let Some(n) = a.num::<u32>("min-five-hour")? {
-        o.min_five_hour = n;
+        o.min_five_hour = Some(n);
     }
     if let Some(n) = a.num::<u64>("max-input-kb")? {
         o.max_input_kb = n;
@@ -267,6 +267,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
     } else if let Some(v) = std::env::var("AGY_BRIDGE_PLAN").ok().filter(|v| !v.trim().is_empty()) {
         cfg.plan = quota::Plan::parse(&v).map_err(|e| format!("AGY_BRIDGE_PLAN: {}", e))?;
     }
+    cfg.guard = quota::Guard::from_env()?;
     if let Some(b) = a.get("agy") {
         cfg.agy_bin = b.clone();
     }
@@ -406,6 +407,7 @@ fn real_main(raw: Vec<String>) -> Result<i32, String> {
                 println!("{}", u.to_value().pretty());
             } else {
                 println!("{}", core::plan_line(&store));
+                println!("{}", core::guard_line(&store));
                 for g in &u.groups {
                     println!(
                         "{:<24} weekly {:>3}% left (resets {})   five-hour {:>3}% left (resets {})",

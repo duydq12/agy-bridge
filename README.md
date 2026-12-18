@@ -123,8 +123,11 @@ out / over budget / violation, `2` refused or usage error.
    coordinate pairs and words from `<home>/denylist.txt` (one per line; use it for personal names). A hit refuses the job;
    the message names the kind and line, never the matched text.
 3. Estimates the weekly-quota cost and refuses when it exceeds the budget (the **plan limit**, see [Plan](#plan-how-much-quota-one-run-may-use)). Only a human can pass `--allow-spend`.
-4. Checks the box (login, `bwrap` works, skills allowlist intact) and reads `agy usage` through it; refuses below `--min-weekly`
-   (15 %) or the five-hour limit (10 %), or when it cannot read it.
+4. Checks the box (login, `bwrap` works, skills allowlist intact) and reads `agy usage` through it; refuses below the weekly floor
+   (default 15 %) or the five-hour floor (default 10 %), or when it cannot read it. The human sets the floors: plugin options
+   `min_weekly` / `min_five_hour` (asked at install, change with `claude plugin configure agy-bridge@agy-bridge`), the environment
+   variables `AGY_BRIDGE_MIN_WEEKLY` / `AGY_BRIDGE_MIN_FIVE_HOUR` (whole percent, 0-100), or `--min-weekly` / `--min-five-hour` for one CLI run.
+   MCP callers cannot change them; `agy_usage` and `usage` print the floors in force.
 5. Exports `HEAD` of the repo into `<home>/runs/<id>/wt` (`git archive`, tracked files only, **no `.git`**, no symlinks, no `.env*`,
    keys, `*.pem`, databases). Uncommitted work is not included; pass it with `--diff HEAD`. A private bare git dir `base.git`
    (outside the checkout) records the baseline tree.
@@ -367,7 +370,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 168 tests, no quota, no network
+cargo test        # 169 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

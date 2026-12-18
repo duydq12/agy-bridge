@@ -253,7 +253,7 @@ pub fn call_tool(store: &Store, name: &str, a: &Value) -> Result<String, String>
         }
         "agy_usage" => {
             let u = crate::quota::read_usage(&store.cfg.generic_script()?.to_string_lossy())?;
-            let mut lines = vec![core::plan_line(store)];
+            let mut lines = vec![core::plan_line(store), core::guard_line(store)];
             lines.extend(u.groups.iter().map(|g| format!("{}: weekly {}% left (resets {}), five-hour {}% left (resets {})", g.name, g.weekly.map(|n| n.to_string()).unwrap_or("?".into()), g.weekly_reset, g.five_hour.map(|n| n.to_string()).unwrap_or("?".into()), g.five_hour_reset)));
             Ok(lines.join("\n"))
         }

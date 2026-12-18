@@ -257,8 +257,27 @@ fn quota_guard_refuses_and_creates_nothing() {
     // a lower threshold lets it through
     e.set_usage(10, 87);
     let mut o = e.opts("hi");
-    o.min_weekly = 5;
+    o.min_weekly = Some(5);
     assert_eq!(st(&e.run_to_end(&o)), "done");
+}
+
+#[test]
+fn the_human_configures_the_quota_guard() {
+    let e = Env::new();
+    e.set_usage(10, 87);
+    // the configured thresholds (plugin options / env) replace the defaults of 15 and 10
+    let mut store = e.store.clone();
+    store.cfg.guard = agy_bridge::quota::Guard { min_weekly: 5, min_five_hour: 10 };
+    assert!(core::guard_line(&store).contains("less than 5% of the weekly or 10% of the five-hour"), "{}", core::guard_line(&store));
+    assert_eq!(st(&{
+        let l = core::start_run(&store, &e.opts("hi")).unwrap();
+        core::wait_run(&store, &l.run_id, Duration::from_secs(60)).unwrap()
+    }), "done");
+    // and a stricter one refuses what the default would allow
+    e.set_usage(30, 87);
+    store.cfg.guard = agy_bridge::quota::Guard { min_weekly: 40, min_five_hour: 10 };
+    let err = core::start_run(&store, &e.opts("hi")).unwrap_err();
+    assert!(err.contains("weekly") && err.contains("< 40%"), "{}", err);
 }
 
 #[test]

@@ -21,13 +21,31 @@
         "max"
       ],
       "default": "pro"
+    },
+    "min_weekly": {
+      "type": "number",
+      "title": "Weekly quota floor (%)",
+      "description": "No agy run starts when less than this percentage of the weekly quota is left (0-100). Claude cannot lower it.",
+      "default": 15,
+      "min": 0,
+      "max": 100
+    },
+    "min_five_hour": {
+      "type": "number",
+      "title": "Five-hour quota floor (%)",
+      "description": "No agy run starts when less than this percentage of the five-hour quota is left (0-100). Claude cannot lower it.",
+      "default": 10,
+      "min": 0,
+      "max": 100
     }
   },
   "mcpServers": {
     "agy": {
       "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run-mcp.sh",
       "env": {
-        "AGY_BRIDGE_PLAN": "${user_config.plan}"
+        "AGY_BRIDGE_PLAN": "${user_config.plan}",
+        "AGY_BRIDGE_MIN_WEEKLY": "${user_config.min_weekly}",
+        "AGY_BRIDGE_MIN_FIVE_HOUR": "${user_config.min_five_hour}"
       }
     }
   }
