@@ -41,8 +41,10 @@ and the `agy` CLI. agy needs its **own sign-in inside the box** (once): see [Fir
 ```
 
 The plugin starts `scripts/run-mcp.sh`, which builds the binary once on first start (`cargo build --release`, about 15 s, std
-only) and then runs `agy-bridge mcp`. It adds the MCP server `agy` and the skill `agy-work`. Reconnect with `/mcp` if the
-first start timed out while building. To try it without installing: `claude --plugin-dir /ABSOLUTE/PATH/agy-bridge`.
+only) and then runs `agy-bridge mcp`. Claude Code gives a server 30 s to answer `initialize`, so on that first start the script
+answers it at once, builds, and then starts the real server with the same request (the server's own tool list and instructions
+follow once it is up, so the first `/mcp` after an update may show the tools a few seconds late). It adds the MCP server `agy`
+and the skill `agy-work`. If the server still shows as failed (for example `cargo` is not installed), reconnect with `/mcp`. To try it without installing: `claude --plugin-dir /ABSOLUTE/PATH/agy-bridge`.
 
 Update with `/plugin update agy-bridge@agy-bridge`, then `/mcp` to reconnect (or restart the session). `plugin.json` has no `version` on purpose: Claude Code
 then tracks the git commit, so every push is an update (with a fixed `version` it reports "already at the latest version" and never updates).
@@ -370,7 +372,7 @@ Limits to know:
 ## Tests
 
 ```sh
-cargo test        # 169 tests, no quota, no network
+cargo test        # 171 tests, no quota, no network
 ```
 
 Unit tests cover JSON, the shell tokenizer, the work-mode permission rules (allowed and rejected cases, symlink escapes, `cd` tracking, URL

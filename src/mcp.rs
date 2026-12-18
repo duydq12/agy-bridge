@@ -328,6 +328,9 @@ pub fn serve(store: Store) {
     };
     let stdin = std::io::stdin();
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
+    // scripts/run-mcp.sh answers `initialize` itself while it builds the binary on a first start (the client gives a server only
+    // 30 s), then replays the request here: this one reply is not sent a second time.
+    let mut swallow_initialize = std::env::var("AGY_BRIDGE_SKIP_INIT_REPLY").map(|v| v == "1").unwrap_or(false);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let line = line.trim().to_string();
@@ -341,6 +344,10 @@ pub fn serve(store: Store) {
                 continue;
             }
         };
+        if swallow_initialize && msg.str_of("method") == Some("initialize") {
+            swallow_initialize = false;
+            continue;
+        }
         if msg.str_of("method") == Some("tools/call") {
             // Tool calls can block (agy_wait): run them off the reader thread.
             let st = store.clone();
